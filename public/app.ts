@@ -318,6 +318,7 @@ addEventListener('hashchange',()=>{
  if(host===selected)return;
  selected=host;
  render();
+ if(document.body.dataset.link==='down')showLinkDown();
 });
 $('language').addEventListener('click',switchLanguage);$('refresh').addEventListener('click',refresh);$('reset-order').addEventListener('click',()=>{clearOrder(storage());render();});$('search').addEventListener('input',rows);$('filter').addEventListener('change',rows);
 $('move-tab-left').addEventListener('click',()=>moveSelectedTab(-1));$('move-tab-right').addEventListener('click',()=>moveSelectedTab(1));
