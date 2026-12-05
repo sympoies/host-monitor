@@ -33,6 +33,7 @@ const browser=await chromium.launch({channel:'chrome',headless:true,chromiumSand
 const url=`http://127.0.0.1:${address.port}`;
 
 async function verifyHostHistory(){
+ const staleNotice='The monitor server is temporarily unreachable; the data on this page may be stale.';
  const actual:unknown[]=[];
  const expected:unknown[]=[];
  for(const viewport of [{width:1440,height:1000},{width:390,height:844}]){
@@ -44,16 +45,16 @@ async function verifyHostHistory(){
   const heading=page.locator('#host-title:visible');
   const updated=page.locator('#updated');
   const disks=page.locator('#disk-panel:visible');
-  const checkHost=async(step:string,host:string,fragment:string,notice?:string)=>{
+  const checkHost=async(step:string,host:string,fragment:string,noticeVisible?:boolean)=>{
    const label=`${viewport.width}px ${step}`;
    actual.push({
     label,
     cards:await page.locator('#hosts .host.selected[aria-pressed="true"] .host-name').allTextContents(),
     fragment:new URL(page.url()).hash,
     heading:await heading.textContent(),
-    noticeVisible:notice===undefined?undefined:await page.getByText(notice,{exact:true}).isVisible(),
+    noticeVisible:noticeVisible===undefined?undefined:await page.getByText(staleNotice,{exact:true}).isVisible(),
    });
-   expected.push({label,cards:[host],fragment,heading:host,noticeVisible:notice===undefined?undefined:true});
+   expected.push({label,cards:[host],fragment,heading:host,noticeVisible});
   };
   const traverse=(direction:'back'|'forward')=>page.evaluate((direction:'back'|'forward')=>new Promise<void>((resolve,reject)=>{
    const browserWindow=globalThis as any;
@@ -95,12 +96,15 @@ async function verifyHostHistory(){
    await checkHost('background refresh','android-a','#android-a');
    assert.equal(await disks.count(),1);
 
-   const staleNotice='The monitor server is temporarily unreachable; the data on this page may be stale.';
    await page.route('**/api/fleet',(route:any)=>route.fulfill({status:503}));
    await page.getByText(staleNotice,{exact:true}).waitFor();
    await traverse('back');
-   await checkHost('Back after failed poll','linux-a','#linux-a',staleNotice);
+   await checkHost('Back after failed poll','linux-a','#linux-a',true);
+   await traverse('forward');
+   await checkHost('Forward after failed poll','android-a','#android-a',true);
    await page.unroute('**/api/fleet');
+   await page.getByText(staleNotice,{exact:true}).waitFor({state:'hidden'});
+   await checkHost('recovered poll','android-a','#android-a',false);
 
    await page.goto(`${url}/?direct#android-a`);
    await card('android-a').waitFor();
