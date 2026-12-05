@@ -11,7 +11,7 @@ class Element{
 test('checks panel renders scheduled status, revisions, retry and failure without HTML interpolation',()=>{
  const roots=new Map<string,Element>(),root=(id:string)=>{if(!roots.has(id))roots.set(id,new Element());return roots.get(id)!;};
  const document={getElementById:root,createElement:()=>new Element(),createTextNode:(text:string)=>new Element(text),querySelectorAll:()=>[],documentElement:{},title:'',body:{dataset:{}}};
- const context=vm.createContext({document,navigator:{languages:['zh-TW']},translate,loadLanguage,saveLanguage,timeLocale,htmlLang,location:{hash:''},localStorage:{getItem:()=>null},loadTabState:()=>({selected:'agents',order:[]}),DEFAULT_TAB_ORDER:[],fetch:()=>new Promise(()=>{}),setInterval:()=>{},Map,Date});
+ const context=vm.createContext({document,navigator:{languages:['zh-TW']},translate,loadLanguage,saveLanguage,timeLocale,htmlLang,location:{hash:''},localStorage:{getItem:()=>null},loadTabState:()=>({selected:'agents',order:[]}),DEFAULT_TAB_ORDER:[],fetch:()=>new Promise(()=>{}),addEventListener:()=>{},setInterval:()=>{},Map,Date});
  const source=fs.readFileSync(new URL('../public/app.ts',import.meta.url),'utf8');
  const compiled=stripTypeScriptTypes(source).replace(/^import .*$/gm,'');
  vm.runInContext(compiled,context,{filename:'dashboard.js'});
