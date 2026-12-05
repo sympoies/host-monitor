@@ -30,10 +30,93 @@ const server=http.createServer(async(req,res)=>{
 server.listen(0,'127.0.0.1');await new Promise<void>(resolve=>server.once('listening',resolve));
 const address=server.address();if(!address||typeof address==='string')throw Error('test server did not bind');
 const browser=await chromium.launch({channel:'chrome',headless:true,chromiumSandbox:true});
+const url=`http://127.0.0.1:${address.port}`;
+
+async function verifyHostHistory(){
+ const actual:unknown[]=[];
+ const expected:unknown[]=[];
+ for(const viewport of [{width:1440,height:1000},{width:390,height:844}]){
+  apiFixture=fixture;
+  const page=await browser.newPage({locale:'en-US',viewport});
+  const errors:string[]=[];
+  page.on('pageerror',(error:Error)=>errors.push(error.message));
+  const card=(name:string)=>page.locator(`#hosts [data-host="${name}"] .host`);
+  const heading=page.locator('#host-title:visible');
+  const updated=page.locator('#updated');
+  const disks=page.locator('#disk-panel:visible');
+  const checkHost=async(step:string,host:string,fragment:string)=>{
+   const label=`${viewport.width}px ${step}`;
+   actual.push({
+    label,
+    cards:await page.locator('#hosts .host.selected[aria-pressed="true"] .host-name').allTextContents(),
+    fragment:new URL(page.url()).hash,
+    heading:await heading.textContent(),
+   });
+   expected.push({label,cards:[host],fragment,heading:host});
+  };
+  const traverse=(direction:'back'|'forward')=>page.evaluate((direction:'back'|'forward')=>new Promise<void>((resolve,reject)=>{
+   const browserWindow=globalThis as any;
+   const previousURL=browserWindow.location.href;
+   const timeout=setTimeout(()=>reject(new Error(`No fragment change after ${direction}`)),5000);
+   function onHashChange(event:{oldURL:string}){
+    if(event.oldURL!==previousURL)return;
+    browserWindow.removeEventListener('hashchange',onHashChange);
+    clearTimeout(timeout);
+    resolve();
+   }
+   browserWindow.addEventListener('hashchange',onHashChange);
+   browserWindow.history[direction]();
+  }),direction);
+
+  try{
+   await page.goto(url);
+   await card('linux-a').click();
+   await checkHost('first card click','linux-a','#linux-a');
+   await card('android-a').click();
+   await checkHost('second card click','android-a','#android-a');
+   await page.locator('#tab-disks').click();
+
+   await traverse('back');
+   await checkHost('Back','linux-a','#linux-a');
+   if(screenshotDir)await page.screenshot({path:path.join(screenshotDir,`history-back-${viewport.width}.png`),fullPage:true});
+   assert.equal(await disks.count(),1);
+   await traverse('back');
+   await checkHost('Back to empty fragment','linux-a','');
+   await traverse('forward');
+   await checkHost('Forward to first host','linux-a','#linux-a');
+   await traverse('forward');
+   await checkHost('Forward to second host','android-a','#android-a');
+   assert.equal(await disks.count(),1);
+
+   const previousUpdate=await updated.textContent();
+   apiFixture={...fixture,serverTime:'2026-10-03T10:01:00.000Z'};
+   await page.waitForFunction((previous:string)=>(globalThis as any).document.querySelector('#updated')?.textContent!==previous,previousUpdate);
+   await checkHost('background refresh','android-a','#android-a');
+   assert.equal(await disks.count(),1);
+
+   await page.goto(`${url}/?direct#android-a`);
+   await card('android-a').waitFor();
+   await checkHost('direct fragment','android-a','#android-a');
+   await page.reload();
+   await card('android-a').waitFor();
+   await checkHost('reload','android-a','#android-a');
+   assert.equal(await disks.count(),1);
+   await page.goto(`${url}/?fallback#unknown-host`);
+   await card('linux-a').waitFor();
+   await checkHost('unknown fragment','linux-a','#unknown-host');
+   assert.deepEqual(errors,[]);
+  }finally{await page.close();}
+ }
+ assert.deepEqual(actual,expected,'host card and visible heading should follow the current fragment');
+ console.log(`Host history browser check passed in Chrome ${browser.version()} at 1440×1000 and 390×844`);
+}
+
 try{
+ if(regressionCase==='history')await verifyHostHistory();
+ else{
  const page=await browser.newPage({locale:'zh-TW',viewport:{width:1440,height:1000}});const errors:string[]=[];page.on('pageerror',(error:Error)=>errors.push(error.message));
  if(regressionCase==='r4')apiFixture={...fixture,defaultOrder:['agentless-a','linux-a','android-a']};
- await page.goto(`http://127.0.0.1:${address.port}`);await page.locator('#hosts .host').first().waitFor();
+ await page.goto(url);await page.locator('#hosts .host').first().waitFor();
  if(regressionCase){
   if(regressionCase==='r1'){
    await page.getByRole('tab',{name:'工作階段'}).click();
@@ -121,8 +204,9 @@ try{
  assert.deepEqual(errors,[]);
  console.log('Fixture-backed host tabs browser check passed at 1440px and 390px');
  }
+ }
 }finally{await browser.close();await new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve()));}
-if(!regressionCase){for(const name of ['r1','r2','r3','r4']){
+if(!regressionCase){for(const name of ['r1','r2','r3','r4','history']){
  const result=spawnSync(process.execPath,[process.argv[1]],{encoding:'utf8',env:{...process.env,HOST_MONITOR_REGRESSION_CASE:name}});
  if(result.stdout)process.stdout.write(result.stdout);if(result.stderr)process.stderr.write(result.stderr);
  if(result.status!==0)throw Error(`Regression ${name} failed with status ${result.status??'unknown'}`);

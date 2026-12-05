@@ -101,8 +101,14 @@ retain existing saved orders and selections across the label change. The removed
 `resources` tab is dropped from saved orders, and a saved resource selection
 falls back to sessions. New sections are appended, removed sections are ignored,
 and reset restores the default order. A section unavailable for a host is hidden
-while its place in the saved order is retained. The host name remains the URL
-hash. The merge and storage logic is `public/tabs.ts`, served as `/tabs.js`.
+while its place in the saved order is retained. The merge and storage logic is
+`public/tabs.ts`, served as `/tabs.js`.
+
+The URL fragment selects the host on direct visits, reloads, and browser Back
+and Forward. An empty or unknown fragment selects the default host. Run
+`node scripts/test-tabs-browser.ts` after `npm run build` for fixture-backed
+host navigation and tab acceptance at desktop and mobile widths. This uses
+headless Chrome and the same external Playwright resolution as live acceptance.
 
 Agent session rows have All, Working, and Waiting / idle filters. Their more-info disclosures default to expanded. One button above the list expands or collapses every row, including filtered rows; individual choices and bulk state survive polling and host switches for the current page session. Unknown, disabled, and empty inventories hide the button. Services,
 checks, recent events, disk capacity, and the fleet overview show category
