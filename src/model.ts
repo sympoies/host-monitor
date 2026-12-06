@@ -51,11 +51,13 @@ export function parseDisks(text:string):Disk[] {
     return {source,type,total:Number(size),used:Number(used),available:Number(available),percent:Number(percent.replace('%','')),mount:mount.join(' ')};
   }).filter(d=>d.total>0 && !['tmpfs','devtmpfs','overlay','squashfs','efivarfs'].includes(d.type));
 }
+// systemd-run user scopes (run-u<id>.scope and run-p<pid>-i<id>.scope) are individual jobs, not host service health.
+export const isJobScope=(scope:string|undefined,name:string)=>scope==='user'&&/^run-(?:u\d+|p\d+-i\d+)\.scope$/.test(name);
 export function attentionFor(snapshot:AttentionInput):Attention[] {
   const events:Attention[] = [];
   for (const issue of snapshot.collectionIssues ?? []) events.push({severity:'warning',kind:'collection',title:issue});
   for (const unit of snapshot.services ?? []) if (unit.health==='error') events.push({severity:'error',kind:'service',title:unit.name,detail:`${unit.scope} · ${unit.active} · ${unit.result || unit.sub}`});
-  for (const unit of snapshot.failedUnits ?? []) if (!(snapshot.services??[]).some(s=>s.scope===unit.scope&&s.name===unit.name&&s.health==='error')) events.push({severity:'error',kind:'unit',title:unit.name,detail:unit.scope});
+  for (const unit of snapshot.failedUnits ?? []) if (!isJobScope(unit.scope,unit.name)&&!(snapshot.services??[]).some(s=>s.scope===unit.scope&&s.name===unit.name&&s.health==='error')) events.push({severity:'error',kind:'unit',title:unit.name,detail:unit.scope});
   for (const c of snapshot.containers??[]) if(c.health==='unhealthy'||c.state==='restarting'||c.state==='dead') events.push({severity:'error',kind:'container',title:c.name,detail:c.health||c.state});
   for (const d of snapshot.disks ?? []) if(d.percent>=85) events.push({severity:d.percent>=95?'error':'warning',kind:'disk',title:d.mount,detail:`${d.percent}% used`});
   if(snapshot.memory && snapshot.memory.available/snapshot.memory.total < .1) events.push({severity:'warning',kind:'memory',title:'Memory available below 10%'});

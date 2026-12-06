@@ -77,6 +77,15 @@ test('transient job scope transitions remain history without host incident notif
  await n.idle();assert.deepEqual(history.recent().map(e=>e.title),['web.service','web.service','run-u123.scope','run-u123.scope']);
  assert.equal(calls.length,2);assert.ok(calls.every(c=>c.body.body.startsWith('web.service')));
 });
+test('transient job scopes named run-p<pid>-i<id> stay history without host incident notifications',async()=>{
+ const {calls,fetchImpl}=recorder();const n=createNotifier({url:'http://127.0.0.1:8000/notify',fetchImpl});
+ const t=createTracker({graceMs:0});const history=createHistory({});t.online('host',[],T0);
+ for(const items of [[{severity:'error',kind:'unit',title:'run-p1916153-i35489079.scope',detail:'user'}],[]]){
+  const events=t.online('host',items,T0+1);for(const e of events)history.add(e);n.submit(events,T0+1);
+ }
+ await n.idle();assert.deepEqual(history.recent().map(e=>e.title),['run-p1916153-i35489079.scope','run-p1916153-i35489079.scope']);
+ assert.equal(calls.length,0);
+});
 test('system-manager scope failures and recoveries remain actionable',async()=>{
  const {calls,fetchImpl}=recorder();const n=createNotifier({url:'http://127.0.0.1:8000/notify',fetchImpl});
  const t=createTracker({graceMs:0});t.online('host',[],T0);

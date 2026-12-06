@@ -31,6 +31,12 @@ test('successful dormant oneshots are idle; required stopped services and failed
 });
 test('disk inventory excludes ephemeral filesystems and preserves mounts containing spaces',()=>{const d=parseDisks('Filesystem Type 1B-blocks Used Avail Use% Mounted on\n/dev/root ext4 1000 100 900 10% /\ntmpfs tmpfs 100 1 99 1% /run\n/dev/data ext4 1000 900 100 90% /some folder');assert.equal(d.length,2);assert.equal(d[1].mount,'/some folder');});
 test('attention combines independent probe and collection failures without hiding them behind running state',()=>{const a=attentionFor({collectionIssues:['user services unavailable'],services:[{scope:'user',name:'web.service',active:'active',health:'ok'}],probes:[{name:'web API',ok:false,status:500}],disks:[{mount:'/',percent:96}]});assert.deepEqual(a.map(e=>e.kind),['collection','disk','probe']);});
+test('failed systemd-run job scopes of both naming forms are not host attention, real failures are',()=>{
+ const a=attentionFor({failedUnits:[
+  {scope:'user',name:'run-u123.scope'},{scope:'user',name:'run-p1916153-i35489079.scope'},
+  {scope:'user',name:'web.service'},{scope:'system',name:'run-p42-i7.scope'},{scope:'system',name:'ssh.service'}]});
+ assert.deepEqual(a.map(e=>`${e.detail}:${e.title}`),['user:web.service','system:run-p42-i7.scope','system:ssh.service']);
+});
 test('installed inactive services remain visible and missing required units need attention',async()=>{
  const run=async(_bin:string,args:string[])=>args.includes('list-unit-files')?JSON.stringify([{unit_file:'idle.service',state:'disabled'}]):args.includes('list-units')?'[]':'Id=idle.service\nActiveState=inactive\nType=oneshot\nResult=success\n\nId=missing.service\nActiveState=inactive\nResult=success\n';
  const rows=await collectSystemd('user',['missing.service'],run);assert.equal(rows.find(u=>u.name==='idle.service')!.health,'idle');assert.equal(rows.find(u=>u.name==='missing.service')?.health,'error');
