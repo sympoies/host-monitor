@@ -6,6 +6,12 @@ test('collector CLI executes through the installed current-release symlink',asyn
  await assert.rejects(exec(process.execPath,[tmp+'/current/src/collector.ts','--config',tmp+'/host.json']),(error:any)=>error.code===1&&error.stderr.includes('host-identity-mismatch'));
  }finally{await fs.rm(tmp,{recursive:true,force:true});}
 });
+test('collector CLI reports an invalid journal configuration by its fixed reason',async()=>{
+ const tmp=await fs.mkdtemp(path.join(os.tmpdir(),'host-monitor-journal-'));
+ try{await fs.writeFile(tmp+'/host.json',JSON.stringify({name:os.hostname(),journal:{benign:[{unit:'a.service',message:'Interface veth[0-9]+ not found'}]}}));
+ await assert.rejects(exec(process.execPath,[root+'/src/collector.ts','--config',tmp+'/host.json']),(error:any)=>error.code===1&&JSON.parse(error.stderr).reason==='invalid-journal-config');
+ }finally{await fs.rm(tmp,{recursive:true,force:true});}
+});
 test('artifact admission rejects added files, symlinks and changed content before installation',async()=>{
  const tmp=await fs.mkdtemp(path.join(os.tmpdir(),'host-monitor-artifact-'));
  try{

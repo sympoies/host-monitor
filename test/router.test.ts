@@ -6,7 +6,9 @@ const epoch=Date.parse('2026-10-06T00:00:00+08:00')/1000;
 const output=(boot='2026-10-05T06:31:00+08:00')=>`host-monitor-router-v1\nepoch=${epoch}\nuptime=${epoch-Date.parse(boot)/1000}\ncpu_count=4\nkernel=4.19.183\nfirmware=3006.102.7_2\nwan_state=2\nreboot_schedule=01001000630\nutc_offset=+0800\nntp_ready=1\nwebs_state_flag=1\nwebs_state_info=3006_102_9_0\nconnmon=${epoch-60}|2.4|0\nwatchdog_count=0\nradio0=1\nradio1=1\nclients0=3\nclients1=2\nagh_process=1\nagh_listener=1\nagh_dns=1\nagh_blocked=1\nagh_querylog_bytes=4096\nagh_version=0.107.79\nagh_dns_method=dig\nhost-monitor-router-end\n`;
 test('router has WAN, uptime, scheduled boot, connmon, radio and firmware notice',()=>{
  const s=routerSnapshot('appliance',output(),epoch*1000);assert.equal(s.hardware.uptime,62940);assert.equal(s.router?.scheduledBoot,true);assert.equal(s.router?.firmwareAvailable,'3006.102.9_0');assert.equal(s.router?.connmon?.latencyMs,2.4);assert.equal(s.router?.clients0,3);
- assert.deepEqual(s.attention.map(a=>[a.title,a.severity]),[['Merlin firmware update 3006.102.9_0','notice']]);
+ assert.deepEqual(s.attention,[],'update notices are informational by default');assert.deepEqual(s.notices?.map(a=>[a.title,a.severity]),[['Merlin firmware update 3006.102.9_0','notice']]);
+ assert.deepEqual(routerSnapshot('appliance',output(),epoch*1000,'0.107.80').notices?.map(a=>a.title),['Merlin firmware update 3006.102.9_0','AdGuard update 0.107.80']);
+ assert.deepEqual(routerSnapshot('appliance',output(),epoch*1000,'0.107.80','attention').attention.map(a=>[a.title,a.severity]),[['Merlin firmware update 3006.102.9_0','notice'],['AdGuard update 0.107.80','notice']]);
 });
 test('WAN loss, stale connmon, watchdog and unscheduled boot produce separate attention',()=>{
  const s=routerSnapshot('appliance',output('2026-10-05T09:00:00+08:00').replace('wan_state=2','wan_state=0').replace('watchdog_count=0','watchdog_count=20').replace(`${epoch-60}|2.4|0`,`${epoch-1200}|75|100`),epoch*1000);
@@ -15,7 +17,7 @@ test('WAN loss, stale connmon, watchdog and unscheduled boot produce separate at
 });
 test('loss and latency are measured; firmware compares numeric versions and requires update flag',()=>{
  assert.ok(routerSnapshot('r',output().replace('|2.4|0','|75|87'),epoch*1000).attention.some(a=>a.title==='Internet packet loss'));
- for(const text of [output().replace('webs_state_flag=1','webs_state_flag=0'),output().replace('3006_102_9_0','3006_102_7_1')])assert.ok(!routerSnapshot('r',text,epoch*1000).attention.some(a=>a.severity==='notice'));
+ for(const text of [output().replace('webs_state_flag=1','webs_state_flag=0'),output().replace('3006_102_9_0','3006_102_7_1')])assert.deepEqual(routerSnapshot('r',text,epoch*1000,undefined,'attention').attention.filter(a=>a.severity==='notice'),[]);
  assert.equal(routerSnapshot('r',output().replace('3006_102_9_0','3006_102_10_0'),epoch*1000).router?.firmwareAvailable,'3006.102.10_0');
 });
 test('unknown optional data never appears healthy; malformed or oversized framing fails',()=>{
@@ -26,7 +28,7 @@ test('unknown optional data never appears healthy; malformed or oversized framin
 test('router uses a fixed SSH command and rejects mixed collection configuration',async()=>{
  const calls:Array<[string,string[]]>=[];const m=createMonitor({hosts:[{name:'appliance',ssh:'appliance',router:true,sshConfig:'/etc/router.conf'}]} as any,{releaseFetch:async()=>Response.json({tag_name:'v0.107.79',draft:false,prerelease:false}),now:()=>epoch*1000,run:async(f,a)=>{calls.push([f,a]);return {stdout:output()};}});await m.refresh();
  assert.equal(calls[0][0],'ssh');assert.equal(calls[0][1].at(-1),ROUTER_COMMAND);
- for(const extra of [{node:'/n'},{agentless:true},{adb:{serial:'x'}},{logUnits:[]},{router:'yes'},{bestEffort:true}])assert.throws(()=>createMonitor({hosts:[{name:'r',ssh:'r',router:true,sshConfig:'/etc/router.conf',...extra}]} as any),/invalid-hosts/);
+ for(const extra of [{node:'/n'},{agentless:true},{adb:{serial:'x'}},{logUnits:[]},{router:'yes'},{bestEffort:true},{updateNotices:'loud'}])assert.throws(()=>createMonitor({hosts:[{name:'r',ssh:'r',router:true,sshConfig:'/etc/router.conf',...extra}]} as any),/invalid-hosts/);
 });
 
 test('firmware notices use the existing relay as informational messages',async()=>{
@@ -38,13 +40,13 @@ test('a router uses its dedicated SSH config without falling back to another ide
  assert.throws(()=>createMonitor({hosts:[{name:'r',ssh:'r',router:true,sshConfig:'relative.conf'}]} as any),/invalid-hosts/);
 });
 test('an already available firmware release notifies once after grace instead of becoming a silent baseline',async()=>{
- const {createTracker}=await import('../src/alerts.ts');const notice=routerSnapshot('r',output(),epoch*1000).attention[0];const t=createTracker({graceMs:90000});
+ const {createTracker}=await import('../src/alerts.ts');const notice=routerSnapshot('r',output(),epoch*1000,undefined,'attention').attention[0];const t=createTracker({graceMs:90000});
  assert.deepEqual(t.online('r',[notice],epoch*1000),[]);assert.equal(t.online('r',[notice],epoch*1000+90000)[0]?.severity,'notice');assert.deepEqual(t.online('r',[notice],epoch*1000+180000),[]);
  const restored=createTracker({state:t.snapshot(),graceMs:90000});assert.deepEqual(restored.online('r',[notice],epoch*1000+240000),[]);
 });
 
 test('the first router firmware notice reaches the relay, and a later version is a distinct notice',async()=>{
- const bodies:any[]=[];let wire=output();const m=createMonitor({alerts:{webhookUrl:'http://127.0.0.1:8000/notify',graceSeconds:0},hosts:[{name:'r',ssh:'r',router:true,sshConfig:'/etc/router.conf'}]},{releaseFetch:async()=>Response.json({tag_name:'v0.107.79',draft:false,prerelease:false}),now:()=>epoch*1000,run:async()=>({stdout:wire}),fetch:async(_u,init)=>{bodies.push(JSON.parse(init.body as string));return new Response('ok');}});
+ const bodies:any[]=[];let wire=output();const m=createMonitor({alerts:{webhookUrl:'http://127.0.0.1:8000/notify',graceSeconds:0},hosts:[{name:'r',ssh:'r',router:true,sshConfig:'/etc/router.conf',updateNotices:'attention'}]},{releaseFetch:async()=>Response.json({tag_name:'v0.107.79',draft:false,prerelease:false}),now:()=>epoch*1000,run:async()=>({stdout:wire}),fetch:async(_u,init)=>{bodies.push(JSON.parse(init.body as string));return new Response('ok');}});
  await m.refresh();await m.idle();assert.equal(bodies.length,1);assert.equal(bodies[0].type,'info');await m.refresh();await m.idle();assert.equal(bodies.length,1);
  wire=wire.replace('3006_102_9_0','3006_102_10_0');await m.refresh();await m.idle();assert.ok(bodies.some(b=>b.type==='info'&&b.body.includes('3006.102.10_0')));
 });
@@ -59,7 +61,7 @@ test('AdGuard health distinguishes DNS failure, blocking failure and excessive q
 });
 
 test('latest stable AdGuard release is cached and reaches the informational alert path',async()=>{
- let calls=0;const bodies:any[]=[];const m=createMonitor({alerts:{webhookUrl:'http://127.0.0.1:8000/notify',graceSeconds:0},hosts:[{name:'r',ssh:'r',router:true,sshConfig:'/etc/router.conf'}]},
+ let calls=0;const bodies:any[]=[];const m=createMonitor({alerts:{webhookUrl:'http://127.0.0.1:8000/notify',graceSeconds:0},hosts:[{name:'r',ssh:'r',router:true,sshConfig:'/etc/router.conf',updateNotices:'attention'}]},
  {now:()=>epoch*1000,run:async()=>({stdout:output().replace('webs_state_flag=1','webs_state_flag=0').replace('agh_version=0.107.79','agh_version=0.107.77')}),
  releaseFetch:async(url:URL,init:RequestInit)=>{calls++;assert.equal(String(url),'https://api.github.com/repos/AdguardTeam/AdGuardHome/releases/latest');assert.equal(init.credentials,'omit');return Response.json({tag_name:'v0.107.79',draft:false,prerelease:false});},
  fetch:async(_u:URL,init:RequestInit)=>{bodies.push(JSON.parse(init.body as string));return new Response('ok');}} as any);
@@ -98,4 +100,20 @@ test('AdGuard DNS failure present on initial router activation alerts once after
 test('router reports the bounded DNS query method',()=>{
  const wire=output();
  assert.equal((routerSnapshot('r',wire,epoch*1000).router?.adguard as any).dnsMethod,'dig');
+});
+
+test('an update notice alerted before the information default retires silently, and an opted-in router keeps it',async()=>{
+ const fs=await import('node:fs/promises'),os=await import('node:os'),path=await import('node:path');
+ const notice={kind:'probe',title:'Merlin firmware update 3006.102.9_0',severity:'notice',detail:'3006.102.7_2 installed; 3006.102.9_0 available (router check; verify official Merlin release and changelog before scheduling)'};
+ for(const updateNotices of [undefined,'attention']){
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'host-monitor-router-'));try{
+   await fs.writeFile(path.join(dir,'alert-state.json'),JSON.stringify({r:{active:[notice],offlineAlerted:false}}));
+   const bodies:any[]=[];const m=createMonitor({stateDir:dir,alerts:{webhookUrl:'http://127.0.0.1:8000/notify',graceSeconds:0},hosts:[{name:'r',ssh:'r',router:true,sshConfig:'/etc/router.conf',...(updateNotices?{updateNotices}:{})}]} as any,
+    {releaseFetch:async()=>Response.json({tag_name:'v0.107.79',draft:false,prerelease:false}),now:()=>epoch*1000,run:async()=>({stdout:output()}),sleep:async()=>{},fetch:async(_u:URL,init:RequestInit)=>{bodies.push(JSON.parse(init.body as string));return new Response('ok');}} as any);
+   await m.refresh();await m.refresh();await m.idle();m.stop();
+   assert.deepEqual(bodies,[],`no recovery or repeat notice (${updateNotices??'default'})`);
+   const saved=JSON.parse(await fs.readFile(path.join(dir,'alert-state.json'),'utf8'));
+   assert.deepEqual(saved.r.active.map((a:any)=>a.title),updateNotices?[notice.title]:[],'information mode drops the saved notice; opt-in keeps it');
+  }finally{await fs.rm(dir,{recursive:true,force:true});}
+ }
 });

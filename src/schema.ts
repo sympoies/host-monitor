@@ -26,12 +26,13 @@ export function projectSnapshot(value:unknown):Snapshot{
   services:list(record({name,scope:name,manager:name,description:str,installed:name,active:name,sub:name,type:name,result:name,exitCode:number,memoryBytes:number,lastExit:str,lastStarted:str,triggers:str,restarts:number,required:boolean,health:name})),
   failedUnits:list(record({scope:name,name,active:name,sub:name})),
   containers:list(record({name,image:str,state:name,status:str,health:name}),2000),
-  journalErrors:list(record({unit:name,scope:name,process:name,count:number,lastAt:name}),2000),
+  journalErrors:list(record({unit:name,scope:name,process:name,count:number,lastAt:name,benign:boolean}),2000),
   collectionIssues:list(str,64),probes:list(record({name,ok:boolean,status:number}),100),
   gpus:list(record({name:str,busy:number,memoryTotal:number,memoryUsed:number,temperature:number}),32),
   android:optional({model:name,release:name,battery:optional({level:number,health:name,temperature:number,status:name,power:name}),protection:(value:unknown)=>value===null||typeof value==='boolean'?value:undefined,
    thermal:optional({status:number,sensors:list(record({name,temperature:number}),16)})}),
   attention:list(record({severity:name,kind:name,title:str,detail:str}),10000),
+  notices:list(record({severity:name,kind:name,title:str,detail:str}),100),
  });
  if(snapshot.schemaVersion!==1||!snapshot.host||!Number.isFinite(Date.parse(snapshot.collectedAt??''))||!snapshot.hardware?.cpuCount||!Array.isArray(snapshot.hardware.load))throw Error('invalid-snapshot-header');
  for(const s of snapshot.services??[])if(!s.name||!['user','system'].includes(s.scope??'')||!['ok','error','idle','inactive','transition','unknown'].includes(s.health??''))throw Error('invalid-service-snapshot');

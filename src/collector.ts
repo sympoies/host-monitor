@@ -7,11 +7,11 @@ import os from 'node:os';
 import {execFile,spawn} from 'node:child_process';
 import {promisify} from 'node:util';
 import {pathToFileURL} from 'node:url';
-import {parseMeminfo,cpuBusy,parseDisks,parseProperties,classifyUnit,attentionFor,parseContainers,parseGpus,loopbackProbeUrl,parseLaunchdServices,parseLaunchdJob,classifyLaunchdJob,hostIdentityMatches,logTimestamp,launchdLabel,processName} from './model.ts';
-import type {Service,FailedUnit,JournalEntry,Snapshot,LaunchdJob,LaunchdRow} from './model.ts';
+import {parseMeminfo,cpuBusy,parseDisks,parseProperties,classifyUnit,attentionFor,parseContainers,parseGpus,loopbackProbeUrl,parseLaunchdServices,parseLaunchdJob,classifyLaunchdJob,hostIdentityMatches,logTimestamp,launchdLabel,processName,journalPolicy,JOURNAL_SAMPLE} from './model.ts';
+import type {Service,FailedUnit,JournalEntry,JournalConfig,JournalPolicy,Snapshot,LaunchdJob,LaunchdRow} from './model.ts';
 export type Run=(bin:string,args:string[])=>Promise<string>;
 export type Stream=(bin:string,args:string[],onLine:(line:string)=>void,options?:{timeout?:number;maxLines?:number})=>Promise<void>;
-export interface HostConfig{jobs?:JobConfig;name:string;identity?:string;required?:{user?:string[];system?:string[]};probes?:{name:string;url:string}[];docker?:boolean;requiredContainers?:string[];nvidia?:boolean;agentSessions?:SessionConfig}
+export interface HostConfig{jobs?:JobConfig;name:string;identity?:string;required?:{user?:string[];system?:string[]};probes?:{name:string;url:string}[];docker?:boolean;requiredContainers?:string[];nvidia?:boolean;agentSessions?:SessionConfig;journal?:JournalConfig}
 type Scope='user'|'system';
 interface LogTarget{label:string;scope:string;process:string}
 const exec=promisify(execFile);
@@ -56,10 +56,11 @@ async function failed(scope:string):Promise<FailedUnit[]> {
  const prefix=scope==='user'?['--user']:[];
  return (JSON.parse(await command('systemctl',[...prefix,'list-units','--failed','--no-pager','--output=json'])) as UnitRow[]).map(r=>({scope,name:r.unit,active:r.active,sub:r.sub}));
 }
-export async function journal(scope:string,run:Run=command):Promise<JournalEntry[]> {
+// MESSAGE is read only to match benign message patterns locally; it is never kept in the entries.
+export async function journal(scope:string,run:Run=command,policy:JournalPolicy=journalPolicy()):Promise<JournalEntry[]> {
  const prefix=scope==='user'?['--user']:['--system'];
- const text=await run('journalctl',[...prefix,'--since=-1h','--priority=err','--no-pager','--output=json','--output-fields=_SYSTEMD_UNIT,_SYSTEMD_USER_UNIT,__REALTIME_TIMESTAMP,PRIORITY','-n','2000']);
- const groups=new Map<string,JournalEntry>();for(const line of text.trim().split('\n').filter(Boolean)){const row=JSON.parse(line);const unit:unknown=row._SYSTEMD_USER_UNIT||row._SYSTEMD_UNIT||'system';if(typeof unit!=='string')continue;const key=scope+':'+unit;const item=groups.get(key)||{unit,scope,count:0,lastAt:null};item.count++;const time=Number(row.__REALTIME_TIMESTAMP)/1000;if(Number.isFinite(time))item.lastAt=new Date(time).toISOString();groups.set(key,item);}return [...groups.values()];
+ const text=await run('journalctl',[...prefix,`--since=-${policy.windowMinutes}m`,'--priority=err','--no-pager','--output=json','--output-fields=_SYSTEMD_UNIT,_SYSTEMD_USER_UNIT,__REALTIME_TIMESTAMP,PRIORITY'+(policy.readsMessages?',MESSAGE':''),'-n',String(JOURNAL_SAMPLE)]);
+ const groups=new Map<string,JournalEntry>();for(const line of text.trim().split('\n').filter(Boolean)){const row=JSON.parse(line);const unit:unknown=row._SYSTEMD_USER_UNIT||row._SYSTEMD_UNIT||'system';if(typeof unit!=='string')continue;const benign=policy.isBenign(unit,row.MESSAGE);const key=scope+':'+unit+':'+benign;const item=groups.get(key)||{unit,scope,count:0,lastAt:null,...(benign?{benign}:{})};item.count++;const time=Number(row.__REALTIME_TIMESTAMP)/1000;if(Number.isFinite(time))item.lastAt=new Date(time).toISOString();groups.set(key,item);}return [...groups.values()];
 }
 // Streams stdout line by line so a large log never has to fit in memory; a timeout or line cap fails the part.
 export const streamLines:Stream=(bin,args,onLine,{timeout=20000,maxLines=500000}={})=>{
@@ -90,15 +91,16 @@ export async function collectLaunchd(scope:string,required:string[]=[],{uid=proc
  return {services,logTargets:required.filter(launchdLabel).flatMap(label=>{const process=details.get(label)?.process;return process?[{label,scope,process}]:[];})};
 }
 // Error counts for required jobs, attributed by process name (and uid for user agents). Message text is never read out.
-export async function launchdLogErrors(targets:LogTarget[],{uid=process.getuid?.(),stream=streamLines}:{uid?:number;stream?:Stream}={}):Promise<JournalEntry[]> {
+// Benign rules match the job label and, locally, the event message, as for the systemd journal.
+export async function launchdLogErrors(targets:LogTarget[],{uid=process.getuid?.(),stream=streamLines,policy=journalPolicy()}:{uid?:number;stream?:Stream;policy?:JournalPolicy}={}):Promise<JournalEntry[]> {
  const valid=targets.filter(t=>launchdLabel(t.label)&&processName(t.process));if(!valid.length)return [];
  const names=[...new Set(valid.map(t=>t.process))],byProcess=new Map(names.map(n=>[n,valid.filter(t=>t.process===n)]));
- const counts=new Map<LogTarget,JournalEntry>(valid.map(t=>[t,{unit:t.label,scope:t.scope,process:t.process,count:0,lastAt:null}]));
- await stream('/usr/bin/log',['show','--last','1h','--style','ndjson','--predicate',`messageType == error AND (${names.map(n=>`process == "${n}"`).join(' OR ')})`],line=>{
+ const counts=new Map<number,JournalEntry>();
+ await stream('/usr/bin/log',['show','--last',policy.windowMinutes+'m','--style','ndjson','--predicate',`messageType == error AND (${names.map(n=>`process == "${n}"`).join(' OR ')})`],line=>{
   let row;try{row=JSON.parse(line);}catch{return;}if(typeof row?.processImagePath!=='string')return;
-  for(const t of byProcess.get(row.processImagePath.split('/').pop())??[]){if(t.scope==='user'&&row.userID!==uid)continue;const item=counts.get(t)!;item.count++;const at=logTimestamp(row.timestamp);if(at&&(!item.lastAt||at>item.lastAt))item.lastAt=at;}
+  for(const t of byProcess.get(row.processImagePath.split('/').pop())??[]){if(t.scope==='user'&&row.userID!==uid)continue;const benign=policy.isBenign(t.label,row.eventMessage),key=valid.indexOf(t)*2+Number(benign);const item=counts.get(key)??{unit:t.label,scope:t.scope,process:t.process,count:0,lastAt:null,...(benign?{benign}:{})};counts.set(key,item);item.count++;const at=logTimestamp(row.timestamp);if(at&&(!item.lastAt||at>item.lastAt))item.lastAt=at;}
  });
- return [...counts.values()].filter(item=>item.count>0);
+ return [...counts].sort(([a],[b])=>a-b).map(([,item])=>item);
 }
 async function containers() {
  const text=await command('docker',['ps','-a','--format','{"name":{{json .Names}},"image":{{json .Image}},"state":{{json .State}},"status":{{json .Status}}}']);
@@ -111,6 +113,7 @@ async function gpu() {
 export async function collect(config:HostConfig,{platform=process.platform,hostname=os.hostname(),uid=process.getuid?.(),run=command,stream=streamLines}:{platform?:string;hostname?:string;uid?:number;run?:Run;stream?:Stream}={}):Promise<Snapshot> {
  if(!hostIdentityMatches(hostname,config))throw new Error('host-identity-mismatch');
  validateJobConfig(config.jobs);
+ const journalRules=journalPolicy(config.journal);
  const darwin=platform==='darwin';
  // Resource metrics on macOS come from Beszel by design, so they are marked external rather than reported as failures.
  const result:Snapshot={schemaVersion:1,host:config.name,platform,resources:darwin?'external':'collected',collectedAt:new Date().toISOString(),hardware:{cpuCount:os.cpus().length,cpuModel:os.cpus()[0]?.model,load:os.loadavg(),uptime:os.uptime(),kernel:os.release()},collectionIssues:[],services:[],failedUnits:[],containers:[],journalErrors:[],probes:[],attention:[]};
@@ -121,7 +124,7 @@ export async function collect(config:HostConfig,{platform=process.platform,hostn
  const requiredSystemMounts=(config.required?.system??[]).filter(name=>unitName(name,'mount'));
  await Promise.all(darwin?[
   (async()=>{const byScope:Partial<Record<Scope,LogTarget[]>>={};await Promise.all((['user','system'] as Scope[]).map(scope=>part(scope+' services',()=>collectLaunchd(scope,config.required?.[scope]??[],{uid,run,scheduled:scope==='user'?(config.jobs?.entries??[]).map(job=>job.label):[]}),v=>{result.services.push(...v.services);byScope[scope]=v.logTargets;})));
-   await part('error log',()=>launchdLogErrors([...byScope.user??[],...byScope.system??[]],{uid,stream}),v=>result.journalErrors.push(...v));})(),
+   await part('error log',()=>launchdLogErrors([...byScope.user??[],...byScope.system??[]],{uid,stream,policy:journalRules}),v=>result.journalErrors.push(...v));})(),
   ...(config.docker?[part('containers',containers,v=>result.containers=v)]:[]),
   ...probes(),
  ]:[
@@ -131,7 +134,7 @@ export async function collect(config:HostConfig,{platform=process.platform,hostn
   ...scopes.flatMap(scope=>[
    part(scope+' services',()=>collectSystemd(scope,config.required?.[scope]??[]),v=>result.services.push(...v)),
    part(scope+' failed units',()=>failed(scope),v=>result.failedUnits.push(...v)),
-   part(scope+' journal',()=>journal(scope),v=>result.journalErrors.push(...v)),
+   part(scope+' journal',()=>journal(scope,command,journalRules),v=>result.journalErrors.push(...v)),
   ]),
   ...(requiredSystemMounts.length?[part('system mounts',()=>collectSystemdMounts('system',requiredSystemMounts,run),v=>result.services.push(...v))]:[]),
   ...(config.docker?[part('containers',containers,v=>result.containers=v)]:[]),
@@ -141,6 +144,6 @@ export async function collect(config:HostConfig,{platform=process.platform,hostn
  result.agentSessions=await sessions;
  result.jobs=await collectJobs(config.jobs,config.name,{native:(job,signal)=>nativeJobState(job,platform,result.services,run===command?async(bin,args)=>(await exec(bin,args,{timeout:2000,maxBuffer:16384,encoding:'utf8',signal})).stdout:run,!result.collectionIssues.includes('user services unavailable'))});
  for(const name of config.requiredContainers??[]){const c=result.containers.find(c=>c.name===name);if(!c)result.containers.push({name,image:'Configured service',state:'missing',status:'Container missing',health:'unhealthy'});else if(c.state!=='running')c.health='unhealthy';}
- result.services.sort((a,b)=>a.scope.localeCompare(b.scope)||a.name.localeCompare(b.name));result.attention=attentionFor(result);return result;
+ result.services.sort((a,b)=>a.scope.localeCompare(b.scope)||a.name.localeCompare(b.name));result.attention=attentionFor(result,journalRules);return result;
 }
-if(process.argv[1]&&import.meta.url===pathToFileURL(await fs.realpath(process.argv[1]).catch(()=>process.argv[1])).href){const at=process.argv.indexOf('--config');if(at<0)throw new Error('host config is required');const config=JSON.parse(await fs.readFile(process.argv[at+1],'utf8')) as HostConfig;try{console.log(JSON.stringify(await collect(config)));}catch(error){console.error(JSON.stringify({code:'collection-failed',reason:error instanceof Error&&error.message==='host-identity-mismatch'?error.message:'configuration-or-runtime-unavailable'}));process.exitCode=1;}}
+if(process.argv[1]&&import.meta.url===pathToFileURL(await fs.realpath(process.argv[1]).catch(()=>process.argv[1])).href){const at=process.argv.indexOf('--config');if(at<0)throw new Error('host config is required');const config=JSON.parse(await fs.readFile(process.argv[at+1],'utf8')) as HostConfig;try{console.log(JSON.stringify(await collect(config)));}catch(error){console.error(JSON.stringify({code:'collection-failed',reason:error instanceof Error&&['host-identity-mismatch','invalid-journal-config'].includes(error.message)?error.message:'configuration-or-runtime-unavailable'}));process.exitCode=1;}}

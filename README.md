@@ -10,6 +10,16 @@ The dashboard is available in English and Traditional Chinese: it follows the br
 
 Each host is collected on its own schedule and timeout. Attention transitions are kept in a bounded on-disk log and can be sent, once per transition, to the fleet notification relay. An item must last a short grace window (90 s by default) before it alerts, so a self-healing restart stays quiet, while a sustained failure or a restart loop still alerts. Journal counts are grouped by unit and priority, and macOS log counts by required launchd job; their private message contents never leave the collector.
 
+## Known-noisy journal units
+
+A unit that logs errors by design should not hold a host in "needs attention". In the host configuration, raise the count a unit must reach within the window, and list units that never need attention (optionally only for a matching message):
+
+```json
+{"journal":{"threshold":5,"windowMinutes":60,"benign":[{"unit":"networkd-dispatcher.service","messageGlob":"Interface * not found"},{"unit":"session-*.scope"}]}}
+```
+
+Matched and below-threshold counts stay visible as information. Router update-available notices are also information unless the router's server entry sets `"updateNotices": "attention"`. See [DEVELOPMENT.md](DEVELOPMENT.md#host-configuration-and-collectors) for the defaults.
+
 ## Quiet hours
 
 Alerts are immediate by default. To hold alerts during a window, set `alerts.quietHours` in the server configuration:
