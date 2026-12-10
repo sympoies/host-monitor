@@ -36,7 +36,7 @@ test('a single benign-unit journal error raises no attention, the same unit off 
  assert.ok(journalArgs.includes('--since=-60m'),'the default window stays one hour');assert.ok(!journalArgs.some(a=>a.includes('MESSAGE')),'messages are read only for message patterns');
 });
 test('journal attention needs the configured count within the window; benign rules match unit globs and message patterns locally',async()=>{
- const policy=journalPolicy({threshold:3,windowMinutes:30,benign:[{unit:'networkd-dispatcher.service',message:'^Interface \\S+ not found'},{unit:'session-*.scope'}]});
+ const policy=journalPolicy({threshold:3,windowMinutes:30,benign:[{unit:'networkd-dispatcher.service',message:'Interface * not found'},{unit:'session-*.scope'}]});
  const rows=await journal('system',journalRows([
   {_SYSTEMD_UNIT:'networkd-dispatcher.service',MESSAGE:'Interface veth1a2b not found'},{_SYSTEMD_UNIT:'session-12.scope',MESSAGE:'transient'},
   {_SYSTEMD_UNIT:'networkd-dispatcher.service',MESSAGE:'unexpected failure'},
@@ -44,9 +44,19 @@ test('journal attention needs the configured count within the window; benign rul
  assert.ok(journalArgs.includes('--since=-30m'));assert.ok(journalArgs.some(a=>a.includes('MESSAGE')));
  assert.equal(/veth|boom|transient|unexpected/.test(JSON.stringify(rows)),false,'message text never enters the snapshot');
  assert.deepEqual(rows.map(r=>[r.unit,r.count,r.benign??false]),[['networkd-dispatcher.service',1,true],['session-12.scope',1,true],['networkd-dispatcher.service',1,false],['noisy.service',3,false]]);
- assert.deepEqual(attentionFor({journalErrors:rows},policy).map(a=>[a.title,a.detail]),[['noisy.service','3 errors in the last 30 min']]);
+ assert.deepEqual(attentionFor({journalErrors:rows},policy).map(a=>[a.title,a.detail]),[['noisy.service','system · 3 errors in the last 30 min']]);
  assert.deepEqual(projectSnapshot(JSON.parse(JSON.stringify({schemaVersion:1,host:'h',collectedAt:'2026-01-01T00:00:00Z',hardware:{cpuCount:1,load:[]},journalErrors:rows}))).journalErrors.map(r=>r.benign??false),[true,true,false,false]);
- for(const bad of [{threshold:0},{windowMinutes:1441},{benign:[{unit:''}]},{benign:[{unit:'a.service',message:'('}]},{extra:1}])assert.throws(()=>journalPolicy(bad as any),/invalid-journal-config/);
+ for(const bad of [{threshold:0},{windowMinutes:1441},{benign:[{unit:''}]},{benign:[{unit:'a.service',message:''}]},{extra:1}])assert.throws(()=>journalPolicy(bad as any),/invalid-journal-config/);
+});
+test('journal thresholds fit the bounded sample, message rules are linear globs, and journal attention names its scope',async()=>{
+ await journal('system',journalRows([]),journalPolicy());assert.equal(journalArgs[journalArgs.indexOf('-n')+1],'2000','each scope reads at most 2000 newest error rows');
+ assert.equal(journalPolicy({threshold:2000}).threshold,2000);assert.throws(()=>journalPolicy({threshold:2001}),/invalid-journal-config/,'a threshold above the sample could never be reached');
+ const glob=journalPolicy({benign:[{unit:'a.service',message:'Interface * not found'},{unit:'b.service',message:'(a+)+$'}]});
+ assert.equal(glob.isBenign('a.service','Interface veth1 not found'),true);assert.equal(glob.isBenign('a.service','Interface veth1 not found here'),false,'a rule matches the whole message');
+ assert.equal(glob.isBenign('b.service','(a+)+$'),true,'only * is special in a message rule');
+ const slow=journalPolicy({benign:[{unit:'a.service',message:'*a*a*a*a*a*a*a*a*a*a*a*a*b'}]}),started=performance.now();
+ assert.equal(slow.isBenign('a.service','a'.repeat(200000)),false);assert.ok(performance.now()-started<1000,'a hostile rule cannot stall a refresh');
+ assert.deepEqual(attentionFor({journalErrors:[{unit:'web.service',scope:'system',count:3},{unit:'web.service',scope:'user',count:1}]},journalPolicy({threshold:3})).map(a=>[a.title,a.detail]),[['web.service','system · 3 errors in the last hour']]);
 });
 test('CPU percentages use counter deltas and exclude idle and IO wait',()=>{assert.equal(cpuBusy([10,0,10,70,10,0,0,0],[20,0,20,140,20,0,0,0]),20);assert.equal(cpuBusy([1,1],[1,1]),null);});
 test('successful dormant oneshots are idle; required stopped services and failed results are errors',()=>{

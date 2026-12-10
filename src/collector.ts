@@ -7,7 +7,7 @@ import os from 'node:os';
 import {execFile,spawn} from 'node:child_process';
 import {promisify} from 'node:util';
 import {pathToFileURL} from 'node:url';
-import {parseMeminfo,cpuBusy,parseDisks,parseProperties,classifyUnit,attentionFor,parseContainers,parseGpus,loopbackProbeUrl,parseLaunchdServices,parseLaunchdJob,classifyLaunchdJob,hostIdentityMatches,logTimestamp,launchdLabel,processName,journalPolicy} from './model.ts';
+import {parseMeminfo,cpuBusy,parseDisks,parseProperties,classifyUnit,attentionFor,parseContainers,parseGpus,loopbackProbeUrl,parseLaunchdServices,parseLaunchdJob,classifyLaunchdJob,hostIdentityMatches,logTimestamp,launchdLabel,processName,journalPolicy,JOURNAL_SAMPLE} from './model.ts';
 import type {Service,FailedUnit,JournalEntry,JournalConfig,JournalPolicy,Snapshot,LaunchdJob,LaunchdRow} from './model.ts';
 export type Run=(bin:string,args:string[])=>Promise<string>;
 export type Stream=(bin:string,args:string[],onLine:(line:string)=>void,options?:{timeout?:number;maxLines?:number})=>Promise<void>;
@@ -59,7 +59,7 @@ async function failed(scope:string):Promise<FailedUnit[]> {
 // MESSAGE is read only to match benign message patterns locally; it is never kept in the entries.
 export async function journal(scope:string,run:Run=command,policy:JournalPolicy=journalPolicy()):Promise<JournalEntry[]> {
  const prefix=scope==='user'?['--user']:['--system'];
- const text=await run('journalctl',[...prefix,`--since=-${policy.windowMinutes}m`,'--priority=err','--no-pager','--output=json','--output-fields=_SYSTEMD_UNIT,_SYSTEMD_USER_UNIT,__REALTIME_TIMESTAMP,PRIORITY'+(policy.readsMessages?',MESSAGE':''),'-n','2000']);
+ const text=await run('journalctl',[...prefix,`--since=-${policy.windowMinutes}m`,'--priority=err','--no-pager','--output=json','--output-fields=_SYSTEMD_UNIT,_SYSTEMD_USER_UNIT,__REALTIME_TIMESTAMP,PRIORITY'+(policy.readsMessages?',MESSAGE':''),'-n',String(JOURNAL_SAMPLE)]);
  const groups=new Map<string,JournalEntry>();for(const line of text.trim().split('\n').filter(Boolean)){const row=JSON.parse(line);const unit:unknown=row._SYSTEMD_USER_UNIT||row._SYSTEMD_UNIT||'system';if(typeof unit!=='string')continue;const benign=policy.isBenign(unit,row.MESSAGE);const key=scope+':'+unit+':'+benign;const item=groups.get(key)||{unit,scope,count:0,lastAt:null,...(benign?{benign}:{})};item.count++;const time=Number(row.__REALTIME_TIMESTAMP)/1000;if(Number.isFinite(time))item.lastAt=new Date(time).toISOString();groups.set(key,item);}return [...groups.values()];
 }
 // Streams stdout line by line so a large log never has to fit in memory; a timeout or line cap fails the part.

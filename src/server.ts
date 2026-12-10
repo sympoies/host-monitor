@@ -126,7 +126,9 @@ export function createMonitor(config:ServerConfig,{run=exec,now=()=>Date.now(),f
  const trackerOptions={initialAlert:(host:string,a:Attention)=>hosts.some(h=>h.name===host&&h.router===true)&&a.severity==='error'&&criticalAdGuard.has(a.title),offlineAfterMs:alerts?.offlineAfterMs??300000,...(alerts?{graceMs:alerts.graceMs,restartLoop:alerts.restartLoop}:{})};
  let tracker=createTracker(trackerOptions),savedState='',saving=Promise.resolve(),activeLogReads=0;
  // Saved attention state keeps a restart from re-announcing items that were already notified.
- const ready=(async()=>{try{await history.load();if(stateFile){const saved:unknown=JSON.parse(await fs.readFile(stateFile,'utf8').catch(()=>'{}'));tracker=createTracker({...trackerOptions,state:saved&&typeof saved==='object'?saved as TrackerState:{}});}}catch{log('host-monitor: state unavailable; starting without history');}})();
+ // A router whose update notices are information no longer tracks them, so notices it alerted earlier retire without a recovery.
+ const quietUpdates=(saved:TrackerState):TrackerState=>Object.fromEntries(Object.entries(saved).map(([name,s])=>[name,hosts.some(h=>h.name===name&&h.router===true&&h.updateNotices!=='attention')&&Array.isArray(s?.active)?{...s,active:s.active.filter(a=>a?.severity!=='notice')}:s]));
+ const ready=(async()=>{try{await history.load();if(stateFile){const saved:unknown=JSON.parse(await fs.readFile(stateFile,'utf8').catch(()=>'{}'));tracker=createTracker({...trackerOptions,state:saved&&typeof saved==='object'?quietUpdates(saved as TrackerState):{}});}}catch{log('host-monitor: state unavailable; starting without history');}})();
  function record(events:AlertEvent[]) {
   for(const e of events)history.add(e);if(events.length)notifier?.submit(events,now());
   // A baseline item can clear without an event, so the state is saved whenever it changes.

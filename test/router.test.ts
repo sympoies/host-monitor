@@ -45,7 +45,7 @@ test('an already available firmware release notifies once after grace instead of
  const restored=createTracker({state:t.snapshot(),graceMs:90000});assert.deepEqual(restored.online('r',[notice],epoch*1000+240000),[]);
 });
 
-test('a router opted into update attention sends the first firmware notice to the relay, and a later version is a distinct notice',async()=>{
+test('the first router firmware notice reaches the relay, and a later version is a distinct notice',async()=>{
  const bodies:any[]=[];let wire=output();const m=createMonitor({alerts:{webhookUrl:'http://127.0.0.1:8000/notify',graceSeconds:0},hosts:[{name:'r',ssh:'r',router:true,sshConfig:'/etc/router.conf',updateNotices:'attention'}]},{releaseFetch:async()=>Response.json({tag_name:'v0.107.79',draft:false,prerelease:false}),now:()=>epoch*1000,run:async()=>({stdout:wire}),fetch:async(_u,init)=>{bodies.push(JSON.parse(init.body as string));return new Response('ok');}});
  await m.refresh();await m.idle();assert.equal(bodies.length,1);assert.equal(bodies[0].type,'info');await m.refresh();await m.idle();assert.equal(bodies.length,1);
  wire=wire.replace('3006_102_9_0','3006_102_10_0');await m.refresh();await m.idle();assert.ok(bodies.some(b=>b.type==='info'&&b.body.includes('3006.102.10_0')));
@@ -60,7 +60,7 @@ test('AdGuard health distinguishes DNS failure, blocking failure and excessive q
  assert.ok(routerSnapshot('r',wire.replace('agh_querylog_bytes=4096','agh_querylog_bytes=4294967296'),epoch*1000).attention.some(a=>a.title==='AdGuard query log size'));
 });
 
-test('latest stable AdGuard release is cached and, when opted into attention, reaches the informational alert path',async()=>{
+test('latest stable AdGuard release is cached and reaches the informational alert path',async()=>{
  let calls=0;const bodies:any[]=[];const m=createMonitor({alerts:{webhookUrl:'http://127.0.0.1:8000/notify',graceSeconds:0},hosts:[{name:'r',ssh:'r',router:true,sshConfig:'/etc/router.conf',updateNotices:'attention'}]},
  {now:()=>epoch*1000,run:async()=>({stdout:output().replace('webs_state_flag=1','webs_state_flag=0').replace('agh_version=0.107.79','agh_version=0.107.77')}),
  releaseFetch:async(url:URL,init:RequestInit)=>{calls++;assert.equal(String(url),'https://api.github.com/repos/AdguardTeam/AdGuardHome/releases/latest');assert.equal(init.credentials,'omit');return Response.json({tag_name:'v0.107.79',draft:false,prerelease:false});},
@@ -100,4 +100,20 @@ test('AdGuard DNS failure present on initial router activation alerts once after
 test('router reports the bounded DNS query method',()=>{
  const wire=output();
  assert.equal((routerSnapshot('r',wire,epoch*1000).router?.adguard as any).dnsMethod,'dig');
+});
+
+test('an update notice alerted before the information default retires silently, and an opted-in router keeps it',async()=>{
+ const fs=await import('node:fs/promises'),os=await import('node:os'),path=await import('node:path');
+ const notice={kind:'probe',title:'Merlin firmware update 3006.102.9_0',severity:'notice',detail:'3006.102.7_2 installed; 3006.102.9_0 available (router check; verify official Merlin release and changelog before scheduling)'};
+ for(const updateNotices of [undefined,'attention']){
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'host-monitor-router-'));try{
+   await fs.writeFile(path.join(dir,'alert-state.json'),JSON.stringify({r:{active:[notice],offlineAlerted:false}}));
+   const bodies:any[]=[];const m=createMonitor({stateDir:dir,alerts:{webhookUrl:'http://127.0.0.1:8000/notify',graceSeconds:0},hosts:[{name:'r',ssh:'r',router:true,sshConfig:'/etc/router.conf',...(updateNotices?{updateNotices}:{})}]} as any,
+    {releaseFetch:async()=>Response.json({tag_name:'v0.107.79',draft:false,prerelease:false}),now:()=>epoch*1000,run:async()=>({stdout:output()}),sleep:async()=>{},fetch:async(_u:URL,init:RequestInit)=>{bodies.push(JSON.parse(init.body as string));return new Response('ok');}} as any);
+   await m.refresh();await m.refresh();await m.idle();m.stop();
+   assert.deepEqual(bodies,[],`no recovery or repeat notice (${updateNotices??'default'})`);
+   const saved=JSON.parse(await fs.readFile(path.join(dir,'alert-state.json'),'utf8'));
+   assert.deepEqual(saved.r.active.map((a:any)=>a.title),updateNotices?[notice.title]:[],'information mode drops the saved notice; opt-in keeps it');
+  }finally{await fs.rm(dir,{recursive:true,force:true});}
+ }
 });

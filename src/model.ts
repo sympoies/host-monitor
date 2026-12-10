@@ -20,7 +20,7 @@ export interface AndroidSensor{name:string;temperature:number}
 export interface AndroidInfo{model?:string;release?:string;battery?:AndroidBattery;protection?:boolean|null;thermal?:{status:number;sensors:AndroidSensor[]}}
 export interface Snapshot{schemaVersion:number;notices?:Attention[];host:string;collectedAt:string;platform?:string;resources?:'collected'|'external';agentless?:boolean;router?:RouterInfo;jobs?:JobInventory;agentSessions?:SessionInventory;hardware:Hardware;memory?:MemInfo;disks?:Disk[];services:Service[];failedUnits:FailedUnit[];containers:Container[];journalErrors:JournalEntry[];collectionIssues:string[];probes:Probe[];gpus?:Gpu[];android?:AndroidInfo;attention:Attention[]}
 /** The fields attentionFor reads; tests pass partial snapshots. */
-export interface AttentionInput{jobs?:JobInventory;collectionIssues?:string[];services?:Pick<Service,'name'|'scope'|'health'|'active'|'result'|'sub'>[];failedUnits?:FailedUnit[];containers?:Pick<Container,'name'|'health'|'state'>[];disks?:Pick<Disk,'mount'|'percent'>[];memory?:Pick<MemInfo,'available'|'total'>;probes?:Pick<Probe,'name'|'ok'|'status'>[];journalErrors?:Pick<JournalEntry,'unit'|'count'|'benign'>[]}
+export interface AttentionInput{jobs?:JobInventory;collectionIssues?:string[];services?:Pick<Service,'name'|'scope'|'health'|'active'|'result'|'sub'>[];failedUnits?:FailedUnit[];containers?:Pick<Container,'name'|'health'|'state'>[];disks?:Pick<Disk,'mount'|'percent'>[];memory?:Pick<MemInfo,'available'|'total'>;probes?:Pick<Probe,'name'|'ok'|'status'>[];journalErrors?:Pick<JournalEntry,'unit'|'scope'|'count'|'benign'>[]}
 export interface UnitState{name:string;active?:string;result?:string;type?:string}
 export function parseMeminfo(text:string):MemInfo {
   const values:Record<string,number> = Object.fromEntries(text.trim().split('\n').map(line => {
@@ -54,20 +54,32 @@ export function parseDisks(text:string):Disk[] {
 }
 // systemd-run user scopes (run-u<id>.scope and run-p<pid>-i<id>.scope) are individual jobs, not host service health.
 export const isJobScope=(scope:string|undefined,name:string)=>scope==='user'&&/^run-(?:u\d+|p\d+-i\d+)\.scope$/.test(name);
+/** Error rows journalctl returns per scope (newest first); a threshold above it could never be reached. */
+export const JOURNAL_SAMPLE=2000;
 /** Host `journal` config: `threshold` errors (default 1) within `windowMinutes` (default 60) raise attention; `benign` units never do. */
 export interface JournalConfig{threshold?:number;windowMinutes?:number;benign?:{unit:string;message?:string}[]}
 export interface JournalPolicy{threshold:number;windowMinutes:number;readsMessages:boolean;isBenign(unit:string,message:unknown):boolean}
 export function journalPolicy(config:JournalConfig={}):JournalPolicy {
   const bad=()=>new Error('invalid-journal-config'),int=(v:unknown,fallback:number,max:number)=>{if(v===undefined)return fallback;if(!Number.isInteger(v)||(v as number)<1||(v as number)>max)throw bad();return v as number;};
   if(!config||typeof config!=='object'||Object.keys(config).some(k=>!['threshold','windowMinutes','benign'].includes(k))||config.benign!==undefined&&!Array.isArray(config.benign))throw bad();
-  // A unit rule is an exact name in which `*` matches any characters; a message rule is a regular expression tested locally.
+  // Unit and message rules are whole-string globs in which only `*` is special; matching is a linear scan, so no rule can stall a refresh.
   const rules=(config.benign??[]).map(rule=>{
-    if(!rule||typeof rule.unit!=='string'||!rule.unit||rule.unit.length>256||Object.keys(rule).some(k=>!['unit','message'].includes(k))||rule.message!==undefined&&typeof rule.message!=='string')throw bad();
-    let message:RegExp|undefined;try{message=rule.message===undefined?undefined:new RegExp(rule.message);}catch{throw bad();}
-    return {unit:new RegExp('^'+rule.unit.split('*').map(part=>part.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('.*')+'$'),message};
+    if(!rule||typeof rule.unit!=='string'||!rule.unit||rule.unit.length>256||Object.keys(rule).some(k=>!['unit','message'].includes(k))||rule.message!==undefined&&(typeof rule.message!=='string'||!rule.message||rule.message.length>256))throw bad();
+    return {unit:globMatcher(rule.unit),message:rule.message===undefined?undefined:globMatcher(rule.message)};
   });
-  return {threshold:int(config.threshold,1,100000),windowMinutes:int(config.windowMinutes,60,1440),readsMessages:rules.some(r=>r.message),
-    isBenign:(unit,message)=>rules.some(r=>r.unit.test(unit)&&(!r.message||typeof message==='string'&&r.message.test(message)))};
+  return {threshold:int(config.threshold,1,JOURNAL_SAMPLE),windowMinutes:int(config.windowMinutes,60,1440),readsMessages:rules.some(r=>r.message),
+    isBenign:(unit,message)=>rules.some(r=>r.unit(unit)&&(!r.message||typeof message==='string'&&r.message(message)))};
+}
+/** Matches a whole string against a pattern in which `*` matches any characters: anchored ends, then each middle part leftmost. */
+export function globMatcher(pattern:string):(text:string)=>boolean {
+  const parts=pattern.split('*'),first=parts[0],last=parts[parts.length-1],middle=parts.slice(1,-1);
+  if(parts.length===1)return text=>text===pattern;
+  return text=>{
+    if(text.length<first.length+last.length||!text.startsWith(first)||!text.endsWith(last))return false;
+    let at=first.length;const end=text.length-last.length;
+    for(const part of middle){const i=text.indexOf(part,at);if(i<0||i+part.length>end)return false;at=i+part.length;}
+    return true;
+  };
 }
 export function attentionFor(snapshot:AttentionInput,journal:Pick<JournalPolicy,'threshold'|'windowMinutes'>=journalPolicy()):Attention[] {
   const events:Attention[] = [];
@@ -78,7 +90,7 @@ export function attentionFor(snapshot:AttentionInput,journal:Pick<JournalPolicy,
   for (const d of snapshot.disks ?? []) if(d.percent>=85) events.push({severity:d.percent>=95?'error':'warning',kind:'disk',title:d.mount,detail:`${d.percent}% used`});
   if(snapshot.memory && snapshot.memory.available/snapshot.memory.total < .1) events.push({severity:'warning',kind:'memory',title:'Memory available below 10%'});
   for(const probe of snapshot.probes??[]) if(!probe.ok) events.push({severity:'error',kind:'probe',title:probe.name,detail:probe.status?`HTTP ${probe.status}`:'Endpoint unavailable'});
-  for(const entry of snapshot.journalErrors??[]) if(!entry.benign&&entry.count>=journal.threshold) events.push({severity:'warning',kind:'journal',title:entry.unit,detail:`${entry.count} errors in the last ${journal.windowMinutes===60?'hour':journal.windowMinutes+' min'}`});
+  for(const entry of snapshot.journalErrors??[]) if(!entry.benign&&entry.count>=journal.threshold) events.push({severity:'warning',kind:'journal',title:entry.unit,detail:`${entry.scope} · ${entry.count} errors in the last ${journal.windowMinutes===60?'hour':journal.windowMinutes+' min'}`});
   events.push(...jobAttention(snapshot.jobs));
   return events;
 }

@@ -22,3 +22,13 @@ test('checks panel renders scheduled status, revisions, retry and failure withou
  for(const value of ['<label>','snapshot_missing','retry 1/2','snapshot 5s','Registry '+revision.slice(0,12),'source '+ 'b'.repeat(12),'runtime '+'c'.repeat(12),'最近失敗 timeout'])assert.ok(rows[0].text.includes(value),value);
  assert.equal(root('checks-filters').children.length,3,'healthy and unknown rows expose both filter categories');
 });
+
+test('a raised journal card marks only the row of its own scope as attention',()=>{
+ const roots=new Map<string,Element>(),root=(id:string)=>{if(!roots.has(id))roots.set(id,new Element());return roots.get(id)!;};
+ const document={getElementById:root,createElement:()=>new Element(),createTextNode:(text:string)=>new Element(text),querySelectorAll:()=>[],documentElement:{},title:'',body:{dataset:{}}};
+ const context=vm.createContext({document,navigator:{languages:['en']},translate,loadLanguage,saveLanguage,timeLocale,htmlLang,location:{hash:''},localStorage:{getItem:()=>null},loadTabState:()=>({selected:'agents',order:[]}),DEFAULT_TAB_ORDER:[],fetch:()=>new Promise(()=>{}),addEventListener:()=>{},setInterval:()=>{},Map,Date});
+ vm.runInContext(stripTypeScriptTypes(fs.readFileSync(new URL('../public/app.ts',import.meta.url),'utf8')).replace(/^import .*$/gm,''),context,{filename:'dashboard.js'});
+ (context.renderChecks as (snapshot:unknown)=>void)({journalErrors:[{unit:'web.service',scope:'system',count:3,lastAt:null},{unit:'web.service',scope:'user',count:1,lastAt:null}],attention:[{severity:'warning',kind:'journal',title:'web.service',detail:'system · 3 errors in the last hour'}]});
+ assert.deepEqual(root('checks').children.map(row=>row.children[0].className),['pill warning','pill idle']);
+ assert.equal(root('checks-filters').children.length,3,'all, attention and information');
+});
