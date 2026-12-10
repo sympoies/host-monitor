@@ -51,9 +51,11 @@ test('journal attention needs the configured count within the window; benign rul
 test('journal thresholds fit the bounded sample, message rules are linear globs, and journal attention names its scope',async()=>{
  await journal('system',journalRows([]),journalPolicy());assert.equal(journalArgs[journalArgs.indexOf('-n')+1],'2000','each scope reads at most 2000 newest error rows');
  assert.equal(journalPolicy({threshold:2000}).threshold,2000);assert.throws(()=>journalPolicy({threshold:2001}),/invalid-journal-config/,'a threshold above the sample could never be reached');
- const glob=journalPolicy({benign:[{unit:'a.service',message:'Interface * not found'},{unit:'b.service',message:'(a+)+$'}]});
+ const glob=journalPolicy({benign:[{unit:'a.service',message:'Interface * not found'},{unit:'b.service',message:'Failed (code *) [retry+1]?'}]});
  assert.equal(glob.isBenign('a.service','Interface veth1 not found'),true);assert.equal(glob.isBenign('a.service','Interface veth1 not found here'),false,'a rule matches the whole message');
- assert.equal(glob.isBenign('b.service','(a+)+$'),true,'only * is special in a message rule');
+ assert.equal(glob.isBenign('b.service','Failed (code 1) [retry+1]?'),true,'only * is special in a message rule');
+ for(const message of ['^Interface \\S+ not found','Interface .* not found','Interface veth not found$'])assert.throws(()=>journalPolicy({benign:[{unit:'a.service',message}]}),/invalid-journal-config/,`regular-expression form is rejected: ${message}`);
+ assert.equal(journalPolicy({benign:[{unit:'dev-disk-by\\x2duuid-*.device'}]}).isBenign('dev-disk-by\\x2duuid-1.device',undefined),true,'unit names keep systemd escapes');
  const slow=journalPolicy({benign:[{unit:'a.service',message:'*a*a*a*a*a*a*a*a*a*a*a*a*b'}]}),started=performance.now();
  assert.equal(slow.isBenign('a.service','a'.repeat(200000)),false);assert.ok(performance.now()-started<1000,'a hostile rule cannot stall a refresh');
  assert.deepEqual(attentionFor({journalErrors:[{unit:'web.service',scope:'system',count:3},{unit:'web.service',scope:'user',count:1}]},journalPolicy({threshold:3})).map(a=>[a.title,a.detail]),[['web.service','system · 3 errors in the last hour']]);

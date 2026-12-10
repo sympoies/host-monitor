@@ -64,12 +64,14 @@ export function journalPolicy(config:JournalConfig={}):JournalPolicy {
   if(!config||typeof config!=='object'||Object.keys(config).some(k=>!['threshold','windowMinutes','benign'].includes(k))||config.benign!==undefined&&!Array.isArray(config.benign))throw bad();
   // Unit and message rules are whole-string globs in which only `*` is special; matching is a linear scan, so no rule can stall a refresh.
   const rules=(config.benign??[]).map(rule=>{
-    if(!rule||typeof rule.unit!=='string'||!rule.unit||rule.unit.length>256||Object.keys(rule).some(k=>!['unit','message'].includes(k))||rule.message!==undefined&&(typeof rule.message!=='string'||!rule.message||rule.message.length>256))throw bad();
+    if(!rule||typeof rule.unit!=='string'||!rule.unit||rule.unit.length>256||Object.keys(rule).some(k=>!['unit','message'].includes(k))||rule.message!==undefined&&(typeof rule.message!=='string'||!rule.message||rule.message.length>256||regexForm(rule.message)))throw bad();
     return {unit:globMatcher(rule.unit),message:rule.message===undefined?undefined:globMatcher(rule.message)};
   });
   return {threshold:int(config.threshold,1,JOURNAL_SAMPLE),windowMinutes:int(config.windowMinutes,60,1440),readsMessages:rules.some(r=>r.message),
     isBenign:(unit,message)=>rules.some(r=>r.unit(unit)&&(!r.message||typeof message==='string'&&r.message(message)))};
 }
+// A message rule written as a regular expression would silently never match, so its usual markers are rejected; unit names may contain systemd `\x2d` escapes and are not checked.
+const regexForm=(pattern:string)=>pattern.includes('\\')||pattern.startsWith('^')||pattern.endsWith('$')||/\.[*+]/.test(pattern);
 /** Matches a whole string against a pattern in which `*` matches any characters: anchored ends, then each middle part leftmost. */
 export function globMatcher(pattern:string):(text:string)=>boolean {
   const parts=pattern.split('*'),first=parts[0],last=parts[parts.length-1],middle=parts.slice(1,-1);
