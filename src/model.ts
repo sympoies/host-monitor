@@ -57,21 +57,19 @@ export const isJobScope=(scope:string|undefined,name:string)=>scope==='user'&&/^
 /** Error rows journalctl returns per scope (newest first); a threshold above it could never be reached. */
 export const JOURNAL_SAMPLE=2000;
 /** Host `journal` config: `threshold` errors (default 1) within `windowMinutes` (default 60) raise attention; `benign` units never do. */
-export interface JournalConfig{threshold?:number;windowMinutes?:number;benign?:{unit:string;message?:string}[]}
+export interface JournalConfig{threshold?:number;windowMinutes?:number;benign?:{unit:string;messageGlob?:string}[]}
 export interface JournalPolicy{threshold:number;windowMinutes:number;readsMessages:boolean;isBenign(unit:string,message:unknown):boolean}
 export function journalPolicy(config:JournalConfig={}):JournalPolicy {
   const bad=()=>new Error('invalid-journal-config'),int=(v:unknown,fallback:number,max:number)=>{if(v===undefined)return fallback;if(!Number.isInteger(v)||(v as number)<1||(v as number)>max)throw bad();return v as number;};
   if(!config||typeof config!=='object'||Object.keys(config).some(k=>!['threshold','windowMinutes','benign'].includes(k))||config.benign!==undefined&&!Array.isArray(config.benign))throw bad();
   // Unit and message rules are whole-string globs in which only `*` is special; matching is a linear scan, so no rule can stall a refresh.
   const rules=(config.benign??[]).map(rule=>{
-    if(!rule||typeof rule.unit!=='string'||!rule.unit||rule.unit.length>256||Object.keys(rule).some(k=>!['unit','message'].includes(k))||rule.message!==undefined&&(typeof rule.message!=='string'||!rule.message||rule.message.length>256||regexForm(rule.message)))throw bad();
-    return {unit:globMatcher(rule.unit),message:rule.message===undefined?undefined:globMatcher(rule.message)};
+    if(!rule||typeof rule.unit!=='string'||!rule.unit||rule.unit.length>256||Object.keys(rule).some(k=>!['unit','messageGlob'].includes(k))||rule.messageGlob!==undefined&&(typeof rule.messageGlob!=='string'||!rule.messageGlob||rule.messageGlob.length>256))throw bad();
+    return {unit:globMatcher(rule.unit),message:rule.messageGlob===undefined?undefined:globMatcher(rule.messageGlob)};
   });
   return {threshold:int(config.threshold,1,JOURNAL_SAMPLE),windowMinutes:int(config.windowMinutes,60,1440),readsMessages:rules.some(r=>r.message),
     isBenign:(unit,message)=>rules.some(r=>r.unit(unit)&&(!r.message||typeof message==='string'&&r.message(message)))};
 }
-// A message rule written as a regular expression would silently never match, so its usual markers are rejected; unit names may contain systemd `\x2d` escapes and are not checked.
-const regexForm=(pattern:string)=>pattern.includes('\\')||pattern.startsWith('^')||pattern.endsWith('$')||/\.[*+]/.test(pattern);
 /** Matches a whole string against a pattern in which `*` matches any characters: anchored ends, then each middle part leftmost. */
 export function globMatcher(pattern:string):(text:string)=>boolean {
   const parts=pattern.split('*'),first=parts[0],last=parts[parts.length-1],middle=parts.slice(1,-1);
