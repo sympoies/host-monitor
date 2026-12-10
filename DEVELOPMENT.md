@@ -22,6 +22,16 @@ Run browser acceptance against a running server with `node scripts/accept-browse
 
 A host configuration has `name` (the server host name, without dots), optional `identity`, `required` (`system` and `user` lists), `probes`, `docker`, `requiredContainers`, and `nvidia`. The collector refuses to run unless the machine hostname matches `identity`, or `name` when `identity` is absent; both sides are compared case-insensitively after removing a `.local` suffix, so a Mac that reports `MacBook.local` uses `"identity": "MacBook"`.
 
+A host configuration may set `journal` to keep known-noisy units out of attention:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `journal.threshold` | `1` | Errors (priority `err` and above on Linux, `error` messages on macOS) a unit must reach within the window before it raises `journal` attention. An integer from 1 to 100000. |
+| `journal.windowMinutes` | `60` | The counting window in minutes, 1 to 1440. It is passed to `journalctl --since` and `log show --last`. |
+| `journal.benign` | `[]` | A list of `{unit, message?}` rules. `unit` is a unit name (a launchd label on macOS) in which `*` matches any characters, such as `session-*.scope`. `message`, when present, is a regular expression that must also match the message. |
+
+Lines that match a benign rule are counted in their own journal entry with `benign: true`; such an entry never raises attention, and the dashboard shows it, and any other count below the threshold, as information. Message text is read only when a rule has a `message` pattern, is matched inside the collector, and never enters the snapshot. An invalid `journal` value makes the collector fail as a configuration error. Without `journal`, every error raises attention as before, because the defaults are a threshold of one within one hour.
+
 The collector selects a platform adapter. On Linux it reads `/proc`, GNU `df`, `systemctl`, `journalctl`, and optionally `docker` and `nvidia-smi`.
 
 Linux service inventory is separate from required mount checks. Exact `.mount` names in `required.system` (including systemd-escaped names such as `srv-data\x2darchive.mount`) are queried individually, so generated mounts are checked even when inactive; other mounts are not added to snapshots. A required mount that is missing, inactive, or failed needs attention; an active mount is healthy. No query runs when no required mount is configured. No mount command is browser-controlled, and mount collection does not read mount contents or journal messages.
@@ -30,7 +40,7 @@ On macOS (`darwin`) it reads launchd without privileges: `required.user` lists L
 
 A running job is healthy. A required job that is missing, exited non-zero, or was killed by a signal is an error; a required periodic job that last exited 0 is idle, and any other stopped required job is an error. Jobs that are not required never need attention, because launchd routinely stops idle agents.
 
-Error counts come from `/usr/bin/log show --last 1h --style ndjson` filtered to the program names of the required jobs (and to the collecting user for agents), streamed with a timeout and a line cap; only counts and the last timestamp are kept.
+Error counts come from `/usr/bin/log show --last <journal.windowMinutes>m --style ndjson` (60 minutes by default) filtered to the program names of the required jobs (and to the collecting user for agents), streamed with a timeout and a line cap; only counts and the last timestamp are kept.
 
 macOS snapshots set `resources` to `external` and collect no CPU, memory, disk, or GPU data; the server reads their metrics from the configured Beszel hub; the dashboard shows the source, record age, and explicit no-data states. Snapshots stay `schemaVersion` 1: `platform`, `resources`, service `manager`, journal `process`, and the systemd service `restarts` counter are optional additions.
 
@@ -315,8 +325,12 @@ unavailable readings produce unknown attention rather than healthy values.
 
 `probe` attention follows the existing transition/quiet-hours/relay path.
 Firmware compares numeric version components and requires the router update
-flag; newer releases produce severity `notice`, delivered as `info`. Notices are
-excluded from the silent initial baseline, still respect grace/quiet hours, and
+flag; newer releases produce severity `notice`. Firmware and AdGuard update
+notices are information by default: they appear in the snapshot's `notices`
+list and the dashboard's checks, never in `attention`, so they raise no card and
+no alert. A router entry that sets `updateNotices: "attention"` (default
+`"info"`; only router entries accept the key) puts them in `attention` instead,
+delivered as `info`. Such notices are excluded from the silent initial baseline, still respect grace/quiet hours, and
 include the available version in their identity so a later release creates a new
 notice. AdGuard process/listener/DNS errors also notify after grace on first
 activation; other initial attention retains baseline semantics.
@@ -333,7 +347,7 @@ regressions; installed-data UI acceptance remains with the deployment owner.
 AdGuard stable releases come from the fixed official GitHub latest-release API,
 with no credentials, no redirects, a 5 s deadline, 64 KiB response limit and a
 6 h success/failure cache. An unavailable release check produces unknown warning
-attention without failing router collection. A newer version is notice-only;
+attention without failing router collection. A newer version is a notice (see `updateNotices` above);
 updating binaries/configuration is never automated. Query-log sizes use metadata,
 not contents; a readable data directory without matching files reports zero.
 At 1 GiB the aggregate size warns so operators can inspect retention/capacity.

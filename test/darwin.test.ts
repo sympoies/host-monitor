@@ -69,7 +69,7 @@ test('log errors are counted per required job process and message text never lea
  const rows=await launchdLogErrors([{label:'com.example.tunnel',scope:'user',process:'ssh'},{label:'org.example.daemon',scope:'system',process:'example-daemon'},{label:'com.example.quiet',scope:'user',process:'quiet'},{label:'com.example.bad',scope:'user',process:'x" OR 1==1'}],{uid:501,stream});
  assert.deepEqual(rows,[{unit:'com.example.tunnel',scope:'user',process:'ssh',count:2,lastAt:'2026-09-28T12:11:50.414Z'},{unit:'org.example.daemon',scope:'system',process:'example-daemon',count:1,lastAt:'2026-09-28T11:30:00.000Z'}]);
  assert.equal(seen.length,1);const [bin,...args]=seen[0];assert.equal(bin,'/usr/bin/log');
- assert.deepEqual(args.slice(0,3),['show','--last','1h']);assert.ok(args.includes('ndjson'));
+ assert.deepEqual(args.slice(0,3),['show','--last','60m']);assert.ok(args.includes('ndjson'));
  const predicate=args[args.indexOf('--predicate')+1];assert.equal(predicate,'messageType == error AND (process == "ssh" OR process == "example-daemon" OR process == "quiet")');
  assert.equal(canary.test(JSON.stringify(rows)),false);
  assert.deepEqual(await launchdLogErrors([],{uid:501,stream:async()=>assert.fail('no query without targets')}),[]);

@@ -18,7 +18,7 @@ export type Runner=(file:string,args:string[],options:{timeout:number;maxBuffer:
 // A host is collected locally (node/collector/config), over SSH (ssh plus remote paths), or, for an Android device on the
 // server's USB, over adb ({serial, bin?}); an adb host runs nothing on the device (fleet-infra decision 0003).
 interface LogUnit{name:string;scope:'user'|'system'}
-export interface HostEntry{name:string;ssh?:string;node?:string;collector?:string;config?:string;adb?:unknown;importantServices?:unknown;logUnits?:unknown;beszelName?:unknown;bestEffort?:unknown;backoffSeconds?:unknown;agentless?:unknown;router?:unknown;sshConfig?:unknown;refreshSeconds?:unknown;timeoutSeconds?:unknown;offlineAfterSeconds?:unknown}
+export interface HostEntry{name:string;ssh?:string;node?:string;collector?:string;config?:string;adb?:unknown;importantServices?:unknown;logUnits?:unknown;beszelName?:unknown;bestEffort?:unknown;backoffSeconds?:unknown;agentless?:unknown;router?:unknown;updateNotices?:unknown;sshConfig?:unknown;refreshSeconds?:unknown;timeoutSeconds?:unknown;offlineAfterSeconds?:unknown}
 export interface ServerConfig{hosts:HostEntry[];backoffSeconds?:unknown;hostOrder?:unknown;beszel?:unknown;port?:number;refreshSeconds?:number;importantServices?:unknown;stateDir?:unknown;historyMaxBytes?:number;alerts?:unknown}
 interface Host extends HostEntry{bestEffort:boolean;backoffMs:number[];importantServices:string[];logUnits:LogUnit[];refreshSeconds:number;timeoutSeconds:number;offlineAfterMs?:number}
 // Retained metrics carry their hub freshness separately from collector health.
@@ -102,6 +102,8 @@ export function createMonitor(config:ServerConfig,{run=exec,now=()=>Date.now(),f
  if(config.hosts.some(h=>h.agentless!==undefined&&(typeof h.agentless!=='boolean'||h.agentless&&(h.ssh===undefined||!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(h.ssh)||h.adb!==undefined||h.node!==undefined||h.collector!==undefined||h.config!==undefined||h.logUnits!==undefined))))throw new Error('invalid-hosts');
  // Router keys permit only the named forced command; no generic collector, backoff command or journal reads.
  if(config.hosts.some(h=>h.router!==undefined&&(typeof h.router!=='boolean'||h.router&&(h.ssh===undefined||!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(h.ssh)||typeof h.sshConfig!=='string'||!path.isAbsolute(h.sshConfig)||h.adb!==undefined||h.node!==undefined||h.collector!==undefined||h.config!==undefined||h.logUnits!==undefined||h.agentless===true||h.bestEffort===true))))throw new Error('invalid-hosts');
+ // Only a router has update-available notices; they stay information unless opted into attention.
+ if(config.hosts.some(h=>h.updateNotices!==undefined&&(h.router!==true||h.updateNotices!=='info'&&h.updateNotices!=='attention')))throw new Error('invalid-hosts');
  // Best-effort backoff applies to hosts reached over ssh with a collector, not to adb devices.
  if(config.hosts.some(h=>h.bestEffort!==undefined&&(typeof h.bestEffort!=='boolean'||h.bestEffort&&(h.ssh===undefined||h.adb!==undefined||!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(h.ssh)))))throw new Error('invalid-hosts');
  if(hosts.some(h=>h.beszelName!==undefined&&!hubSystemName(h.beszelName)))throw new Error('invalid-hosts');
@@ -151,7 +153,7 @@ export function createMonitor(config:ServerConfig,{run=exec,now=()=>Date.now(),f
    const output=remote?await execute(h,'ssh',['-T','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=5',h.ssh!,bin,'-s',adb.serial,'shell',"'"+ADB_SCRIPT.replaceAll("'","'\\''")+"'"]):await execute(h,bin,['-s',adb.serial,'shell',ADB_SCRIPT]);
    snapshot=projectSnapshot(androidSnapshot(h.name,output,now()));
   }else if(h.router===true){
-   snapshot=routerSnapshot(h.name,await execute(h,'ssh',['-F',h.sshConfig as string,'-T','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=5',h.ssh!,ROUTER_COMMAND]),now(),await adguardRelease.read());
+   snapshot=routerSnapshot(h.name,await execute(h,'ssh',['-F',h.sshConfig as string,'-T','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=5',h.ssh!,ROUTER_COMMAND]),now(),await adguardRelease.read(),h.updateNotices==='attention'?'attention':'info');
   }else if(h.agentless===true){
    snapshot=projectSnapshot(agentlessSnapshot(h.name,await execute(h,'ssh',['-T','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=5',h.ssh!,AGENTLESS_SCRIPT]),now()));
   }else{

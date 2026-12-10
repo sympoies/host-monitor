@@ -1,5 +1,5 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';
-import {parseMeminfo,cpuBusy,classifyUnit,parseDisks,attentionFor,parseContainers,parseGpus,loopbackProbeUrl} from '../src/model.ts';
+import {parseMeminfo,cpuBusy,classifyUnit,parseDisks,attentionFor,parseContainers,parseGpus,loopbackProbeUrl,journalPolicy} from '../src/model.ts';
 import {collectSystemd,journal} from '../src/collector.ts';
 import {projectSnapshot} from '../src/schema.ts';
 test('available memory includes reclaimable cache and invalid snapshots are rejected',()=>{
@@ -21,6 +21,32 @@ test('journal queries partition system and user scope explicitly',async()=>{
   const rows=await journal(scope,async(_bin:string,args:string[])=>{assert.ok(args.includes('--'+scope));return JSON.stringify({_SYSTEMD_UNIT:'user@1000.service',_SYSTEMD_USER_UNIT:'example.service',__REALTIME_TIMESTAMP:'1000000'});});
   assert.equal(rows[0].scope,scope);assert.equal(rows[0].count,1);
  }
+});
+const journalRows=(lines:Record<string,string>[])=>async(_bin:string,args:string[])=>{journalArgs=args;return lines.map(line=>JSON.stringify({...line,__REALTIME_TIMESTAMP:'1000000'})).join('\n');};
+let journalArgs:string[]=[];
+test('a single benign-unit journal error raises no attention, the same unit off the allowlist does, and failed required services still do',async()=>{
+ const line={_SYSTEMD_UNIT:'polkit.service',MESSAGE:'process exited'};
+ const failed={name:'web.service',scope:'system',health:'error' as const,active:'inactive',result:'success'};
+ const allowed=journalPolicy({benign:[{unit:'polkit.service'}]});
+ const benign=await journal('system',journalRows([line]),allowed);
+ assert.deepEqual(benign.map(r=>[r.unit,r.count,r.benign]),[['polkit.service',1,true]],'benign lines are still counted as information');
+ assert.deepEqual(attentionFor({journalErrors:benign,services:[failed]},allowed).map(a=>[a.kind,a.title]),[['service','web.service']]);
+ const plain=journalPolicy();
+ assert.deepEqual(attentionFor({journalErrors:await journal('system',journalRows([line]),plain)},plain).map(a=>[a.kind,a.title]),[['journal','polkit.service']]);
+ assert.ok(journalArgs.includes('--since=-60m'),'the default window stays one hour');assert.ok(!journalArgs.some(a=>a.includes('MESSAGE')),'messages are read only for message patterns');
+});
+test('journal attention needs the configured count within the window; benign rules match unit globs and message patterns locally',async()=>{
+ const policy=journalPolicy({threshold:3,windowMinutes:30,benign:[{unit:'networkd-dispatcher.service',message:'^Interface \\S+ not found'},{unit:'session-*.scope'}]});
+ const rows=await journal('system',journalRows([
+  {_SYSTEMD_UNIT:'networkd-dispatcher.service',MESSAGE:'Interface veth1a2b not found'},{_SYSTEMD_UNIT:'session-12.scope',MESSAGE:'transient'},
+  {_SYSTEMD_UNIT:'networkd-dispatcher.service',MESSAGE:'unexpected failure'},
+  ...Array.from({length:3},()=>({_SYSTEMD_UNIT:'noisy.service',MESSAGE:'boom'}))]),policy);
+ assert.ok(journalArgs.includes('--since=-30m'));assert.ok(journalArgs.some(a=>a.includes('MESSAGE')));
+ assert.equal(/veth|boom|transient|unexpected/.test(JSON.stringify(rows)),false,'message text never enters the snapshot');
+ assert.deepEqual(rows.map(r=>[r.unit,r.count,r.benign??false]),[['networkd-dispatcher.service',1,true],['session-12.scope',1,true],['networkd-dispatcher.service',1,false],['noisy.service',3,false]]);
+ assert.deepEqual(attentionFor({journalErrors:rows},policy).map(a=>[a.title,a.detail]),[['noisy.service','3 errors in the last 30 min']]);
+ assert.deepEqual(projectSnapshot(JSON.parse(JSON.stringify({schemaVersion:1,host:'h',collectedAt:'2026-01-01T00:00:00Z',hardware:{cpuCount:1,load:[]},journalErrors:rows}))).journalErrors.map(r=>r.benign??false),[true,true,false,false]);
+ for(const bad of [{threshold:0},{windowMinutes:1441},{benign:[{unit:''}]},{benign:[{unit:'a.service',message:'('}]},{extra:1}])assert.throws(()=>journalPolicy(bad as any),/invalid-journal-config/);
 });
 test('CPU percentages use counter deltas and exclude idle and IO wait',()=>{assert.equal(cpuBusy([10,0,10,70,10,0,0,0],[20,0,20,140,20,0,0,0]),20);assert.equal(cpuBusy([1,1],[1,1]),null);});
 test('successful dormant oneshots are idle; required stopped services and failed results are errors',()=>{

@@ -4,14 +4,15 @@ export const ROUTER_COMMAND='host-monitor-router-v1';
 export interface RouterInfo {wanState:number|null;bootAt:string;scheduledBoot:boolean|null;firmwareInstalled:string;firmwareAvailable:string|null;connmon:{at:string;latencyMs:number;lossPercent:number}|null;watchdogCount:number|null;radio0:number|null;radio1:number|null;clients0:number|null;clients1:number|null;adguard:{dnsMethod:'dig'|'nslookup'|null;process:boolean|null;listener:boolean|null;dns:boolean|null;blocked:boolean|null;querylogBytes:number|null;versionInstalled:string|null;versionAvailable:string|null}}
 const fields=['epoch','uptime','cpu_count','kernel','firmware','wan_state','reboot_schedule','utc_offset','ntp_ready','webs_state_flag','webs_state_info','connmon','watchdog_count','radio0','radio1','clients0','clients1','agh_process','agh_listener','agh_dns','agh_blocked','agh_querylog_bytes','agh_version','agh_dns_method'];
 function version(v:string):number[]|null {return /^\d{4}\.\d{1,3}\.\d{1,3}_\d{1,3}$/.test(v)?v.split(/[._]/).map(Number):null;}
-export function routerSnapshot(host:string,text:string,nowMs:number,adguardLatest?:string|null):Snapshot {
+// Update-available notices are information (`snapshot.notices`) unless the host entry sets `updateNotices: "attention"`.
+export function routerSnapshot(host:string,text:string,nowMs:number,adguardLatest?:string|null,updateNotices:'info'|'attention'='info'):Snapshot {
  const bad=()=>new Error('invalid-router-output');
  const lines=text.trimEnd().split('\n');if(text.length>4096||lines.shift()!==ROUTER_COMMAND||lines.pop()!=='host-monitor-router-end'||lines.length!==fields.length)throw bad();
  const data:Record<string,string>={};for(const line of lines){const match=/^([a-z0-9_]+)=([\x20-\x7e]*)$/.exec(line);if(!match||!fields.includes(match[1])||Object.hasOwn(data,match[1]))throw bad();data[match[1]]=match[2];}
  const num=(key:string,min:number,max:number)=>/^\d+(\.\d+)?$/.test(data[key])&&Number(data[key])>=min&&Number(data[key])<=max?Number(data[key]):null;
  const epoch=num('epoch',1e9,1e11),uptime=num('uptime',0,1e9),cpuCount=num('cpu_count',1,1024),installed=version(data.firmware);
  if(epoch===null||uptime===null||cpuCount===null||!Number.isInteger(cpuCount)||!installed||!/^\d+(\.\d+){1,3}([a-zA-Z0-9._-]*)$/.test(data.kernel))throw bad();
- const attention:Attention[]=[];const add=(title:string,detail:string,severity='warning')=>attention.push({kind:'probe',title,detail,severity});
+ const attention:Attention[]=[],notices:Attention[]=[];const add=(title:string,detail:string,severity='warning')=>(severity==='notice'&&updateNotices==='info'?notices:attention).push({kind:'probe',title,detail,severity});
  const clockOK=data.ntp_ready==='1'&&Math.abs(epoch-nowMs/1000)<=300;
  const boot=epoch-uptime,bootAt=new Date(boot*1000).toISOString();let scheduledBoot:boolean|null=null;
  if(clockOK&&/^[01]{7}([01]\d|2[0-3])[0-5]\d$/.test(data.reboot_schedule)&&/^[+-]([01]\d|2[0-3])[0-5]\d$/.test(data.utc_offset)){
@@ -46,7 +47,7 @@ export function routerSnapshot(host:string,text:string,nowMs:number,adguardLates
  if(adguardLatest===null)add('AdGuard release check unavailable','Latest stable GitHub release check unavailable; DNS health is independent');
  else if(adguardLatest&&adguard.versionInstalled){const installed=adguard.versionInstalled.split('.').map(Number),available=adguardLatest.split('.').map(Number),differing=available.findIndex((v,i)=>v!==installed[i]);if(differing>=0&&available[differing]>installed[differing])add(`AdGuard update ${adguardLatest}`,`${adguard.versionInstalled} installed; ${adguardLatest} latest stable GitHub release; coordinate upgrade, never auto-update`,'notice');}
  const router:RouterInfo={wanState,bootAt,scheduledBoot,firmwareInstalled:data.firmware,firmwareAvailable,connmon,watchdogCount,radio0,radio1,clients0:num('clients0',0,4096),clients1:num('clients1',0,4096),adguard};
- return {schemaVersion:1,host,collectedAt:new Date(nowMs).toISOString(),platform:'linux',agentless:true,resources:'external',hardware:{cpuCount,uptime,load:[],kernel:data.kernel},router,services:[],failedUnits:[],containers:[],journalErrors:[],collectionIssues:[],probes:[],attention};
+ return {schemaVersion:1,host,collectedAt:new Date(nowMs).toISOString(),platform:'linux',agentless:true,resources:'external',hardware:{cpuCount,uptime,load:[],kernel:data.kernel},router,services:[],failedUnits:[],containers:[],journalErrors:[],collectionIssues:[],probes:[],attention,notices};
 }
 
 export const ADGUARD_RELEASE_URL='https://api.github.com/repos/AdguardTeam/AdGuardHome/releases/latest';
