@@ -69,6 +69,12 @@ test('successful dormant oneshots are idle; required stopped services and failed
  assert.equal(classifyUnit({name:'backup.service',active:'inactive',type:'oneshot',result:'exit-code'}),'error');
  assert.equal(classifyUnit({name:'optional.service',active:'inactive',result:'success'}),'inactive');
 });
+test('an exec-condition skip leaves a oneshot dormant without failing it, so the skip is idle',()=>{
+ assert.equal(classifyUnit({name:'backup.service',type:'oneshot',active:'inactive',sub:'dead',result:'exec-condition'}),'idle');
+});
+test('a failed unit stays an error even when its result is exec-condition',()=>{
+ assert.equal(classifyUnit({name:'backup.service',active:'failed',result:'exec-condition'}),'error');
+});
 test('disk inventory excludes ephemeral filesystems and preserves mounts containing spaces',()=>{const d=parseDisks('Filesystem Type 1B-blocks Used Avail Use% Mounted on\n/dev/root ext4 1000 100 900 10% /\ntmpfs tmpfs 100 1 99 1% /run\n/dev/data ext4 1000 900 100 90% /some folder');assert.equal(d.length,2);assert.equal(d[1].mount,'/some folder');});
 test('attention combines independent probe and collection failures without hiding them behind running state',()=>{const a=attentionFor({collectionIssues:['user services unavailable'],services:[{scope:'user',name:'web.service',active:'active',health:'ok'}],probes:[{name:'web API',ok:false,status:500}],disks:[{mount:'/',percent:96}]});assert.deepEqual(a.map(e=>e.kind),['collection','disk','probe']);});
 test('failed systemd-run job scopes of both naming forms are not host attention, real failures are',()=>{
