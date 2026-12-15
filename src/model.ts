@@ -21,7 +21,7 @@ export interface AndroidInfo{model?:string;release?:string;battery?:AndroidBatte
 export interface Snapshot{schemaVersion:number;notices?:Attention[];host:string;collectedAt:string;platform?:string;resources?:'collected'|'external';agentless?:boolean;router?:RouterInfo;jobs?:JobInventory;agentSessions?:SessionInventory;hardware:Hardware;memory?:MemInfo;disks?:Disk[];services:Service[];failedUnits:FailedUnit[];containers:Container[];journalErrors:JournalEntry[];collectionIssues:string[];probes:Probe[];gpus?:Gpu[];android?:AndroidInfo;attention:Attention[]}
 /** The fields attentionFor reads; tests pass partial snapshots. */
 export interface AttentionInput{jobs?:JobInventory;collectionIssues?:string[];services?:Pick<Service,'name'|'scope'|'health'|'active'|'result'|'sub'>[];failedUnits?:FailedUnit[];containers?:Pick<Container,'name'|'health'|'state'>[];disks?:Pick<Disk,'mount'|'percent'>[];memory?:Pick<MemInfo,'available'|'total'>;probes?:Pick<Probe,'name'|'ok'|'status'>[];journalErrors?:Pick<JournalEntry,'unit'|'scope'|'count'|'benign'>[]}
-export interface UnitState{name:string;active?:string;result?:string;type?:string}
+export interface UnitState{name:string;active?:string;sub?:string;result?:string;type?:string}
 export function parseMeminfo(text:string):MemInfo {
   const values:Record<string,number> = Object.fromEntries(text.trim().split('\n').map(line => {
     const [key, value] = line.split(':'); return [key, Number.parseInt(value, 10) * 1024];
@@ -39,11 +39,14 @@ export function parseProperties(text:string):Record<string,string>[] {
   return text.trim().split(/\n\s*\n/).filter(Boolean).map(block => Object.fromEntries(block.split('\n').filter(line=>line.includes('=')).map(line=>{const i=line.indexOf('='); return [line.slice(0,i),line.slice(i+1)];})));
 }
 export function classifyUnit(unit:UnitState, required:string[] = []):Health {
-  if (unit.active === 'failed' || unit.result && !['success',''].includes(unit.result)) return 'error';
+  // systemd.service(5): ExecCondition= exiting 1-254 skips the run (Result=exec-condition) without failing the unit,
+  // like a successful dormant oneshot; exit 255 or abnormal termination fails it, which the active check still catches.
+  const dormant = unit.result === 'success' || unit.result === 'exec-condition';
+  if (unit.active === 'failed' || unit.result && !dormant) return 'error';
   if (required.includes(unit.name) && unit.active !== 'active' && unit.active !== 'activating') return 'error';
   if (unit.active === 'active') return 'ok';
   if (unit.active === 'activating' || unit.active === 'deactivating') return 'transition';
-  if (unit.type === 'oneshot' && unit.result === 'success') return 'idle';
+  if (unit.type === 'oneshot' && dormant) return 'idle';
   return 'inactive';
 }
 export function parseDisks(text:string):Disk[] {
