@@ -1,3 +1,4 @@
+import {attentionFor,parseContainers} from '../src/model.ts';
 import {test} from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs/promises';import os from 'node:os';import path from 'node:path';import {once} from 'node:events';
 import {createTracker,createNotifier,createHistory,webhookUrl,parseQuietHours,inQuietHours} from '../src/alerts.ts';
 import {createMonitor} from '../src/server.ts';import type {Attention} from '../src/model.ts';import type net from 'node:net';
@@ -11,7 +12,7 @@ test('transitions are emitted once per new attention item, recovery and offline 
  const t=createTracker({offlineAfterMs:300000,graceMs:0});
  assert.deepEqual(t.online('collector-a',[],T0),[],'first observation is a silent baseline');
  const raised=t.online('collector-a',[stopped],T0+20000);assert.deepEqual(raised.map(e=>[e.type,e.kind,e.title,e.severity]),[['attention','service','web.service','error']]);assert.equal(raised[0].at,new Date(T0+20000).toISOString());
- assert.deepEqual(t.online('collector-a',[{...stopped,detail:'user · inactive · exit-code'}],T0+40000),[],'a changed detail is the same item');
+ assert.deepEqual(t.online('collector-a',[{...stopped,detail:'user · deactivating · success'}],T0+40000),[],'same service result despite state change');
  assert.deepEqual(t.online('collector-a',[],T0+60000).map(e=>[e.type,e.title]),[['recovered','web.service']]);
  assert.deepEqual(t.offline('collector-a',T0+80000),[]);assert.deepEqual(t.offline('collector-a',T0+379999),[]);
  assert.deepEqual(t.offline('collector-a',T0+380000).map(e=>[e.type,e.kind,e.title]),[['offline','host','collector-a']]);assert.deepEqual(t.offline('collector-a',T0+900000),[]);
@@ -308,4 +309,70 @@ test('a baseline item that clears is saved, so after a restart its return still 
   attention=[stopped];const second=createMonitor(config,options());await second.refresh();clock+=100000;await second.refresh();await second.idle();second.stop();
   assert.deepEqual(calls.map(c=>c.body.title),['[host-monitor] collector-a: service needs attention']);
  }finally{await fs.rm(dir,{recursive:true,force:true});}
+});
+
+test('failure families survive reload and change only after sustained evidence',()=>{
+ const t=createTracker({graceMs:1000}),api={...probe,detail:'HTTP 503'};
+ t.online('a',[],T0);
+ t.online('a',[api,stopped],T0+1000);
+ assert.equal(t.online('a',[api,stopped],T0+2000).length,2);
+ const restored=createTracker({graceMs:1000,state:t.snapshot()});
+ for(let i=1;i<=6;i++)assert.deepEqual(restored.online('a',[{...api,detail:'HTTP 502'},stopped],T0+i*600000),[]);
+ const changed=[probe,{...stopped,detail:'user · failed · exit-code'}];
+ assert.deepEqual(restored.online('a',changed,T0+3600100),[]);
+ assert.deepEqual(restored.online('a',changed,T0+3601100).map(e=>[e.type,e.detail]),changed.map(a=>['attention',a.detail]));
+ assert.deepEqual(restored.online('a',[],T0+3601200).map(e=>e.type),['recovered','recovered']);
+ restored.online('a',changed,T0+3601300);
+ assert.equal(restored.online('a',changed,T0+3602300).length,2);
+});
+
+test('scheduled grace applies only to the selected probe until the maintenance window ends',async()=>{
+ let clock=T0-120000,attention:Attention[]=[];
+ const {calls,fetchImpl}=recorder();
+ const rule={host:host.name,kind:'probe',title:probe.title,graceSeconds:600};
+ const config=(during:unknown)=>({hosts:[host],alerts:{webhookUrl:'http://localhost/notify',graceSeconds:0,graceOverrides:[{...rule,during}]}});
+ const m=createMonitor(config({start:'04:00',end:'04:05',timeZone:'UTC'}),{now:()=>clock,fetch:fetchImpl,run:async()=>({stdout:JSON.stringify(snap(clock,attention))})});
+ const step=async(seconds:number,items:Attention[])=>{clock=T0+seconds*1000;attention=items;await m.refresh();await m.idle();};
+ try{
+  await step(-120,[]);await step(-60,[probe]);await step(-30,[]);
+  assert.deepEqual(calls.map(c=>c.body.type),['failure','success']);
+  await step(0,[probe,stopped]);await step(299,[probe,stopped]);
+  assert.deepEqual(calls.slice(2).map(c=>c.body.title),['[host-monitor] collector-a: service needs attention']);
+  await step(300,[probe,stopped]);
+  assert.equal(calls[3].body.title,'[host-monitor] collector-a: probe needs attention');
+ }finally{m.stop();}
+ assert.throws(()=>createMonitor(config({start:'25:00',end:'04:05'})),/invalid-alerts/);
+});
+
+test('alternating causes cannot postpone the first continuous outage alert',()=>{
+ const t=createTracker();t.online('a',[],T0);
+ const http={...probe,detail:'HTTP 503'};
+ const events=Array.from({length:10},(_,i)=>t.online('a',[i%2?http:probe],T0+20000*i)).flat();
+ assert.deepEqual(events.map(e=>[e.at,e.detail]),[[new Date(T0+100000).toISOString(),'HTTP 503']]);
+});
+
+test('router packet loss measurements stay one incident through and after grace',()=>{
+ const t=createTracker();t.online('a',[],T0);
+ const events=Array.from({length:14},(_,i)=>t.online('a',[{...probe,title:'Internet packet loss',detail:(81+i)+'% loss (connmon)'}],T0+20000*i)).flat();
+ assert.deepEqual(events.map(e=>e.detail),['86% loss (connmon)']);
+});
+
+test('containers changing from restarting to dead alert after reload despite identical health',()=>{
+ const items=(state:string)=>attentionFor({containers:parseContainers(JSON.stringify({name:'web',state,status:state}))});
+ const t=createTracker({graceMs:1000});t.online('a',[],T0);
+ t.online('a',items('restarting'),T0+1);
+ assert.equal(t.online('a',items('restarting'),T0+1001).length,1);
+ const restored=createTracker({state:t.snapshot(),graceMs:1000});
+ assert.deepEqual(restored.online('a',items('dead'),T0+2000),[]);
+ assert.deepEqual(restored.online('a',items('dead'),T0+3000).map(e=>e.detail),['dead']);
+});
+
+test('conflicting maintenance schedules are rejected but adjacent windows and fallback coexist',()=>{
+ const rule={kind:'probe',title:probe.title,graceSeconds:30};
+ const check=(start:string,end:string)=>createMonitor({hosts:[host],alerts:{webhookUrl:'http://localhost/notify',graceOverrides:[
+  {...rule,host:host.name,graceSeconds:600,during:{start:'23:30',end:'00:30'}},
+  {...rule,during:{start,end}},rule]}});
+ check('00:30','23:30').stop();
+ assert.throws(()=>check('00:15','01:00'),/overlapping-grace-overrides/);
+ assert.throws(()=>check('23:00','23:45'),/overlapping-grace-overrides/);
 });
