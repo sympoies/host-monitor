@@ -47,7 +47,20 @@ export function inQuietHours(quiet:QuietHours|null,ms:number):boolean {
 }
 
 export interface RestartLoop{restarts:number;windowMs:number}
-type Grace=number|((host:string,item:Attention)=>number);
+type Grace=number|((host:string,item:Attention,at:number)=>number);
+// Compare stable collector reasons, never changing measurements or journal counts.
+function family(a:Attention) {
+ const detail=a.detail??'';
+ switch(a.kind){
+  case 'service':return detail.split(' · ').at(-1);
+  case 'probe':return detail.replace(/^HTTP (\d)\d\d$/,'HTTP $1xx');
+  case 'container':case 'job':return detail;
+ }
+}
+function changed(previous:Attention,current:Attention) {
+ // A synthetic loop remains one incident until its restart window clears, even after reload.
+ return !/^(restart loop|flapping) · /.test(previous.detail??'')&&family(previous)!==family(current);
+}
 interface Seen{item:Attention;since:number}
 interface HostTrack{known:boolean;seen:Map<string,Seen>;alerted:Map<string,Attention>;loops:Set<string>;baseline:Map<string,Attention>;episodes:Map<string,number[]>;restarts:Map<string,number>;lastOnline:number|null;offlineAlerted:boolean;offlineSince:number|null}
 // A self-healing restart (a binary replacement exits 75 and systemd restarts it; a model takes seconds to load) is
@@ -64,7 +77,7 @@ export function createTracker({offlineAfterMs=300000,state={},graceMs=DEFAULT_GR
  const blank=():HostTrack=>({known:false,seen:new Map(),alerted:new Map(),loops:new Set(),baseline:new Map(),episodes:new Map(),restarts:new Map(),lastOnline:null,offlineAlerted:false,offlineSince:null});
  const hosts=new Map<string,HostTrack>(Object.entries(state).map(([name,s])=>[name,{...blank(),known:true,alerted:items(s.active),baseline:items(s.baseline),offlineAlerted:!!s.offlineAlerted}]));
  const get=(name:string)=>{let s=hosts.get(name);if(!s){s=blank();hosts.set(name,s);}return s;};
- const grace=(host:string,a:Attention)=>typeof graceMs==='function'?graceMs(host,a):graceMs;
+ const grace=(host:string,a:Attention,at:number)=>typeof graceMs==='function'?graceMs(host,a,at):graceMs;
  const event=(at:number,host:string,type:EventType,{kind,title,severity,detail}:Attention):AlertEvent=>({at:new Date(at).toISOString(),host,type,kind,title,severity,...(detail?{detail}:{})});
  const looping=(times:number[]|undefined)=>restartLoop.restarts>0&&(times?.length??0)>=restartLoop.restarts;
  // restarts maps a systemd service name to its NRestarts counter. A lower value means the counter was reset (a manual
@@ -85,11 +98,18 @@ export function createTracker({offlineAfterMs=300000,state={},graceMs=DEFAULT_GR
   const started=(k:string,count:number)=>{const times=s.episodes.get(k)??[];for(let i=0;i<Math.min(count,100);i++)times.push(at);s.episodes.set(k,times);};
   const counted=new Set<string>(),recent=s.lastOnline!==null&&at-s.lastOnline<=restartLoop.windowMs;s.lastOnline=at;
   for(const [name,count] of Object.entries(restarts)){const k=key('service',name),last=s.restarts.get(name);counted.add(k);s.restarts.set(name,count);if(last!==undefined&&recent)started(k,count>=last?count-last:count);}
-  for(const [k,a] of next){const seen=s.seen.get(k);if(seen){if(a.kind==='job'&&seen.item.detail!==a.detail)seen.since=at;seen.item=a;continue;}s.seen.set(k,{item:a,since:at});if(!counted.has(k)&&!s.baseline.has(k)&&a.severity!=='notice')started(k,1);}
+  for(const [k,a] of next){const seen=s.seen.get(k);if(seen){if(changed(seen.item,a))seen.since=at;seen.item=a;continue;}s.seen.set(k,{item:a,since:at});if(!counted.has(k)&&!s.baseline.has(k)&&a.severity!=='notice')started(k,1);}
   for(const k of [...s.seen.keys()])if(!next.has(k))s.seen.delete(k);
   for(const [k,times] of s.episodes){const recent=times.filter(t=>at-t<restartLoop.windowMs);if(recent.length)s.episodes.set(k,recent);else s.episodes.delete(k);}
-  for(const k of [...s.baseline.keys()])if(!next.has(k))s.baseline.delete(k);
-  for(const [k,{item,since}] of s.seen)if((!s.alerted.has(k)||item.kind==='job'&&s.alerted.get(k)?.detail!==item.detail)&&!s.baseline.has(k)&&at-since>=grace(host,item)){s.alerted.set(k,item);events.push(event(at,host,'attention',item));}
+  for(const [k,baseline] of s.baseline){
+   const current=next.get(k);
+   if(!current||changed(baseline,current))s.baseline.delete(k);
+  }
+  for(const [k,{item,since}] of s.seen){
+   const active=s.alerted.get(k);
+   if(s.baseline.has(k)||active&&!changed(active,item)||at-since<grace(host,item,at))continue;
+   s.alerted.set(k,item);events.push(event(at,host,'attention',item));
+  }
   for(const [k,times] of s.episodes)if(looping(times)&&!s.alerted.has(k)&&!s.baseline.has(k)){
    const [kind,title]=k.split('\0'),minutes=Math.round(restartLoop.windowMs/60000);
    const scope=kind==='unit'?next.get(k)?.detail:undefined;

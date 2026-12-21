@@ -3,8 +3,8 @@ import type {ReleaseFetch} from './router.ts';
 import {projectSnapshot} from './schema.ts';
 import {AGENTLESS_SCRIPT,agentlessSnapshot} from './agentless.ts';
 import {ADB_SCRIPT,adbSerial,adbBinary,androidSnapshot} from './android.ts';
-import {createTracker,createNotifier,createHistory,webhookUrl,parseQuietHours,DEFAULT_ALERT_KINDS,DEFAULT_GRACE_MS,DEFAULT_RESTART_LOOP} from './alerts.ts';
-import type {AlertEvent,NotifierOptions,TrackerState} from './alerts.ts';
+import {createTracker,createNotifier,createHistory,webhookUrl,parseQuietHours,inQuietHours,DEFAULT_ALERT_KINDS,DEFAULT_GRACE_MS,DEFAULT_RESTART_LOOP} from './alerts.ts';
+import type {AlertEvent,NotifierOptions,QuietHours,TrackerState} from './alerts.ts';
 import {createBeszelHub,hubUrl,hubSystemName} from './beszel.ts';
 import type {HubFetch,HubResources} from './beszel.ts';
 import type {Attention,Disk,Snapshot} from './model.ts';
@@ -62,7 +62,7 @@ function beszelOptions(value:unknown) {
   return {url:hubUrl(b.url),emailEnv:b.emailEnv as string,passwordEnv:b.passwordEnv as string};
  }catch(error){throw new Error('invalid-beszel: '+(error as Error).message);}
 }
-interface GraceOverride{host?:string;kind:string;title:string;graceMs:number}
+interface GraceOverride{host?:string;kind:string;title:string;graceMs:number;during:QuietHours|null}
 const graceSeconds=(v:unknown)=>{if(typeof v!=='number'||!Number.isFinite(v)||v<0||v>3600)throw new Error('grace');return v*1000;};
 // The grace window and restart-loop rule apply to every attention item; overrides match one item by kind and title.
 function graceOptions(alerts:{graceSeconds?:unknown;restartLoop?:unknown;graceOverrides?:unknown},hostNames:string[]) {
@@ -71,12 +71,14 @@ function graceOptions(alerts:{graceSeconds?:unknown;restartLoop?:unknown;graceOv
  if(loop!==undefined&&(!loop||typeof loop!=='object'||!Number.isInteger(loop.restarts)||loop.restarts!==0&&!((loop.restarts as number)>=2&&(loop.restarts as number)<=100)||typeof loop.windowSeconds!=='number'||!(loop.windowSeconds>=60&&loop.windowSeconds<=86400)))throw new Error('restart-loop');
  const overrides=alerts.graceOverrides??[];
  if(!Array.isArray(overrides)||overrides.length>100)throw new Error('grace-overrides');
- const parsed:GraceOverride[]=overrides.map((o:{host?:unknown;kind?:unknown;title?:unknown;graceSeconds?:unknown})=>{
+ const parsed:GraceOverride[]=overrides.map((o:{host?:unknown;kind?:unknown;title?:unknown;graceSeconds?:unknown;during?:unknown})=>{
   if(!o||typeof o!=='object'||o.host!==undefined&&!hostNames.includes(o.host as string)||typeof o.kind!=='string'||!/^[a-z]{1,32}$/.test(o.kind)||typeof o.title!=='string'||!o.title||o.title.length>512)throw new Error('grace-overrides');
-  return {...(o.host!==undefined?{host:o.host as string}:{}),kind:o.kind,title:o.title,graceMs:graceSeconds(o.graceSeconds)};
+  const during=parseQuietHours(o.during);
+  if(o.during!==undefined&&(!during||during.start===during.end||Object.keys(o.during as object).some(k=>!['start','end','timeZone'].includes(k))))throw new Error('grace-overrides');
+  return {during,...(o.host!==undefined?{host:o.host as string}:{}),kind:o.kind,title:o.title,graceMs:graceSeconds(o.graceSeconds)};
  });
  const graceMs=alerts.graceSeconds===undefined?DEFAULT_GRACE_MS:graceSeconds(alerts.graceSeconds);
- return {graceMs:(host:string,a:Attention)=>parsed.find(o=>(o.host===undefined||o.host===host)&&o.kind===a.kind&&o.title===a.title)?.graceMs??graceMs,
+ return {graceMs:(host:string,a:Attention,at:number)=>parsed.find(o=>(o.host===undefined||o.host===host)&&o.kind===a.kind&&o.title===a.title&&(!o.during||inQuietHours(o.during,at)))?.graceMs??graceMs,
   restartLoop:loop?{restarts:loop.restarts as number,windowMs:(loop.windowSeconds as number)*1000}:DEFAULT_RESTART_LOOP};
 }
 function alertOptions(value:unknown,hostNames:string[]) {
