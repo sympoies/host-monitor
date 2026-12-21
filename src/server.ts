@@ -77,6 +77,16 @@ function graceOptions(alerts:{graceSeconds?:unknown;restartLoop?:unknown;graceOv
   if(o.during!==undefined&&(!during||during.start===during.end||Object.keys(o.during as object).some(k=>!['start','end','timeZone'].includes(k))))throw new Error('grace-overrides');
   return {during,...(o.host!==undefined?{host:o.host as string}:{}),kind:o.kind,title:o.title,graceMs:graceSeconds(o.graceSeconds)};
  });
+ // A daily window wraps at midnight. Two windows overlap if either contains the other's start.
+ const contains=(w:QuietHours,m:number)=>w.start<w.end?m>=w.start&&m<w.end:m>=w.start||m<w.end;
+ for(const [i,a] of parsed.entries()){
+  if(!a.during)continue;
+  for(const b of parsed.slice(0,i)){
+   if(!b.during||a.kind!==b.kind||a.title!==b.title||a.host&&b.host&&a.host!==b.host)continue;
+   if(a.during.timeZone!==b.during.timeZone)throw new Error('mixed-grace-time-zones');
+   if(contains(a.during,b.during.start)||contains(b.during,a.during.start))throw new Error('overlapping-grace-overrides');
+  }
+ }
  const graceMs=alerts.graceSeconds===undefined?DEFAULT_GRACE_MS:graceSeconds(alerts.graceSeconds);
  return {graceMs:(host:string,a:Attention,at:number)=>parsed.find(o=>(o.host===undefined||o.host===host)&&o.kind===a.kind&&o.title===a.title&&(!o.during||inQuietHours(o.during,at)))?.graceMs??graceMs,
   restartLoop:loop?{restarts:loop.restarts as number,windowMs:(loop.windowSeconds as number)*1000}:DEFAULT_RESTART_LOOP};

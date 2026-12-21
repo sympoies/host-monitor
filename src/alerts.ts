@@ -53,7 +53,7 @@ function family(a:Attention) {
  const detail=a.detail??'';
  switch(a.kind){
   case 'service':return detail.split(' · ').at(-1);
-  case 'probe':return detail.replace(/^HTTP (\d)\d\d$/,'HTTP $1xx');
+  case 'probe':return detail==='Endpoint unavailable'?detail:/^HTTP (\d)\d\d$/.exec(detail)?.[1];
   case 'container':case 'job':return detail;
  }
 }
@@ -98,7 +98,9 @@ export function createTracker({offlineAfterMs=300000,state={},graceMs=DEFAULT_GR
   const started=(k:string,count:number)=>{const times=s.episodes.get(k)??[];for(let i=0;i<Math.min(count,100);i++)times.push(at);s.episodes.set(k,times);};
   const counted=new Set<string>(),recent=s.lastOnline!==null&&at-s.lastOnline<=restartLoop.windowMs;s.lastOnline=at;
   for(const [name,count] of Object.entries(restarts)){const k=key('service',name),last=s.restarts.get(name);counted.add(k);s.restarts.set(name,count);if(last!==undefined&&recent)started(k,count>=last?count-last:count);}
-  for(const [k,a] of next){const seen=s.seen.get(k);if(seen){if(changed(seen.item,a))seen.since=at;seen.item=a;continue;}s.seen.set(k,{item:a,since:at});if(!counted.has(k)&&!s.baseline.has(k)&&a.severity!=='notice')started(k,1);}
+  // Until the first alert, age the outage continuously even if the failure alternates.
+  // A replacement cause must itself persist. Jobs track individual revisions from the outset.
+  for(const [k,a] of next){const seen=s.seen.get(k);if(seen){if((s.alerted.has(k)||a.kind==='job')&&changed(seen.item,a))seen.since=at;seen.item=a;continue;}s.seen.set(k,{item:a,since:at});if(!counted.has(k)&&!s.baseline.has(k)&&a.severity!=='notice')started(k,1);}
   for(const k of [...s.seen.keys()])if(!next.has(k))s.seen.delete(k);
   for(const [k,times] of s.episodes){const recent=times.filter(t=>at-t<restartLoop.windowMs);if(recent.length)s.episodes.set(k,recent);else s.episodes.delete(k);}
   for(const [k,baseline] of s.baseline){
