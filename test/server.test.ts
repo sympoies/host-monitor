@@ -1,4 +1,4 @@
-import {test} from 'node:test';import net from 'node:net';import assert from 'node:assert/strict';import {once} from 'node:events';import {createMonitor} from '../src/server.ts';import type {Runner} from '../src/server.ts';
+import {test} from 'node:test';import fs from 'node:fs/promises';import os from 'node:os';import path from 'node:path';import net from 'node:net';import assert from 'node:assert/strict';import {once} from 'node:events';import {createMonitor} from '../src/server.ts';import type {Runner} from '../src/server.ts';
 type Monitor=ReturnType<typeof createMonitor>;const port=(s:net.Server)=>(s.address() as net.AddressInfo).port;
 const host={name:'collector-a',ssh:'collector-a',node:'/usr/bin/node',collector:'/app/collector.ts',config:'/app/host.json'};
 const snapshot={schemaVersion:1,host:'collector-a',collectedAt:'2026-09-27T00:00:00Z',services:[],attention:[],hardware:{cpuCount:8,load:[0,0,0],uptime:10,kernel:'Linux'}};
@@ -125,4 +125,32 @@ test('adb host entries outside the allowlist never reach the runner',async()=>{
 test('session API independently removes command, cwd, prompt and account objects while retaining safe metadata',async()=>{
  const input={...snapshot,agentSessions:{status:'ok',sessions:[{agent:'codex',status:'running',phase:'working',title:'Example task',account:'account-a',cwd:'private-canary',attach_command:'private-canary',ssh_attach_command:'private-canary',prompt_file:'private-canary',log_file:'private-canary',tmux_session:'private-canary',last_prompt:{text:'private-canary'},codex_account:{credential:'private-canary'}}]}};
  await running(async()=>({stdout:JSON.stringify(input)}),async(m,base)=>{await m.refresh();const response=await (await fetch(base+'/api/fleet')).text();assert.equal(response.includes('private-canary'),false);assert.deepEqual(JSON.parse(response).hosts[0].snapshot.agentSessions,{status:'ok',sessions:[{agent:'codex',status:'running',phase:'working',title:'Example task',account:'account-a'}]});});
+});
+test('heartbeat health follows the file age inside its daily window and exposes nothing else',async()=>{
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'hm-heartbeat-')),file=path.join(dir,'beat.json');
+ // 11:15 to 21:30 in Taipei is 03:15 to 13:30 UTC.
+ let clock=0;const at=(time:string)=>{clock=Date.parse(`2026-12-26T${time}Z`);};
+ const monitor=createMonitor({hosts:[host],heartbeat:{file,maxAgeSeconds:900,during:{start:'11:15',end:'21:30',timeZone:'Asia/Taipei'}}},{now:()=>clock,run:async()=>({stdout:''})});
+ monitor.server.listen(0,'127.0.0.1');await once(monitor.server,'listening');
+ const expectHealth=async(status:number,label:string)=>{const r=await fetch('http://127.0.0.1:'+port(monitor.server)+'/healthz/heartbeat');
+  assert.equal(r.status,status,label);assert.match(r.headers.get('content-type')!,/^application\/json/);assert.deepEqual(await r.json(),{ok:status===200,service:'heartbeat'},label);};
+ try{
+  at('06:00:00');await expectHealth(503,'missing inside the window');
+  // An unreadable file still works: only its metadata is used.
+  await fs.writeFile(file,'private content',{mode:0});await fs.utimes(file,new Date(clock),new Date(clock));
+  await expectHealth(200,'fresh');
+  at('06:15:00');await expectHealth(200,'exactly at the limit');
+  at('06:15:01');await expectHealth(503,'stale');
+  at('03:14:59');await fs.utimes(file,0,0);await expectHealth(200,'before the window');
+  at('03:15:00');await expectHealth(503,'window start');
+  at('13:29:59');await expectHealth(503,'last second of the window');
+  at('13:30:00');await expectHealth(200,'window end');
+  await fs.rm(file);await expectHealth(200,'missing outside the window');
+ }finally{monitor.stop();await new Promise(r=>monitor.server.close(r));await fs.rm(dir,{recursive:true,force:true});}
+});
+test('heartbeat health is absent unless configured and rejects an unusable configuration',async()=>{
+ await running(async()=>({stdout:JSON.stringify(snapshot)}),async(_,base)=>{assert.equal((await fetch(base+'/healthz/heartbeat')).status,404);});
+ const valid={file:'/state/beat.json',maxAgeSeconds:900,during:{start:'11:15',end:'21:30',timeZone:'Asia/Taipei'}};
+ for(const change of [{file:'beat.json'},{maxAgeSeconds:'900'},{maxAgeSeconds:0},{during:undefined},{during:{start:'11:15',end:'11:15'}},{during:{start:'11:15',end:'21:30',timeZone:'Nowhere/None'}}])
+  assert.throws(()=>createMonitor({hosts:[host],heartbeat:{...valid,...change}}),/invalid-heartbeat/,JSON.stringify(change));
 });

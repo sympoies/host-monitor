@@ -173,6 +173,18 @@ operations, while individual choices survive refreshes. It uses an isolated
 headless Chrome and the same external Playwright resolution as the other
 acceptance scripts.
 
+### Heartbeat health
+
+The optional `heartbeat` object lets an external monitor notice that a job on the server host has stopped, by watching a file that the job rewrites on every run:
+
+```json
+{"heartbeat":{"file":"/var/lib/example-job/state.json","maxAgeSeconds":900,"during":{"start":"11:15","end":"21:30","timeZone":"Asia/Taipei"}}}
+```
+
+`GET /healthz/heartbeat` returns HTTP 200 with `{"ok":true,"service":"heartbeat"}` when healthy, and HTTP 503 with `"ok":false` when the file is missing or its mtime is older than `maxAgeSeconds` (60 to 86400). The daily `during` window is required: start is inclusive, end is exclusive, and `timeZone` defaults to UTC. Outside it the endpoint is always healthy, so a failure still open when the window ends reads as recovered. Start the window at least `maxAgeSeconds` after the job's first run of the day.
+
+The server reads only the file's metadata on each request. The response never contains the path, age, or content. Without `heartbeat` the route returns 404. It is independent of `/healthz`, host collection, and alerts.
+
 ### On-demand service logs
 
 A locally collected Linux host may set `logUnits` to exact `{ "scope": "user" | "system", "name": "example.service" }` entries. Names must be unique even across scopes. SSH, macOS, and Android hosts cannot enable the log route. The browser shows **查看日誌** only beside a configured unit in a fresh, online snapshot. `GET /api/logs?host=<configured host>&unit=<configured name>` calls `journalctl` with fixed arguments for the most recent 120 lines, a five-second timeout, and a 256 KiB output cap. At most two tails run concurrently; excess requests receive 429. Unknown units are rejected before any command; an offline or stale host cannot serve a retained tail. The route accepts no browser command, path, line count, or scope selection.

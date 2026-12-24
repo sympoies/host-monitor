@@ -19,7 +19,7 @@ export type Runner=(file:string,args:string[],options:{timeout:number;maxBuffer:
 // server's USB, over adb ({serial, bin?}); an adb host runs nothing on the device (fleet-infra decision 0003).
 interface LogUnit{name:string;scope:'user'|'system'}
 export interface HostEntry{name:string;ssh?:string;node?:string;collector?:string;config?:string;adb?:unknown;importantServices?:unknown;logUnits?:unknown;beszelName?:unknown;bestEffort?:unknown;backoffSeconds?:unknown;agentless?:unknown;router?:unknown;updateNotices?:unknown;sshConfig?:unknown;refreshSeconds?:unknown;timeoutSeconds?:unknown;offlineAfterSeconds?:unknown}
-export interface ServerConfig{hosts:HostEntry[];backoffSeconds?:unknown;hostOrder?:unknown;beszel?:unknown;port?:number;refreshSeconds?:number;importantServices?:unknown;stateDir?:unknown;historyMaxBytes?:number;alerts?:unknown}
+export interface ServerConfig{hosts:HostEntry[];backoffSeconds?:unknown;hostOrder?:unknown;beszel?:unknown;port?:number;refreshSeconds?:number;importantServices?:unknown;stateDir?:unknown;historyMaxBytes?:number;alerts?:unknown;heartbeat?:unknown}
 interface Host extends HostEntry{bestEffort:boolean;backoffMs:number[];importantServices:string[];logUnits:LogUnit[];refreshSeconds:number;timeoutSeconds:number;offlineAfterMs?:number}
 // Retained metrics carry their hub freshness separately from collector health.
 interface BeszelState extends Partial<HubResources>{status:'ok'|'stale'|'unavailable';lastSuccess:string|null;recordedAt:string|null;disks:Disk[]}
@@ -103,6 +103,15 @@ function alertOptions(value:unknown,hostNames:string[]) {
   return {webhookUrl:alerts.webhookUrl,authEnv:alerts.authEnv as string|undefined,kinds:(alerts.kinds as string[]|undefined)??DEFAULT_ALERT_KINDS,quietHours:alerts.quietHours,offlineAfterMs:offlineAfterSeconds*1000,...graceOptions(alerts,hostNames)};
  }catch(error){throw new Error('invalid-alerts: '+(error as Error).message);}
 }
+// A file that another job rewrites on every run. Only its mtime is read; the path never leaves this process.
+function heartbeatOptions(value:unknown) {
+ if(value===undefined)return null;
+ const h=value as {file?:unknown;maxAgeSeconds?:unknown;during?:unknown}|null;
+ if(!h||typeof h!=='object'||typeof h.file!=='string'||!path.isAbsolute(h.file)||typeof h.maxAgeSeconds!=='number'||!(h.maxAgeSeconds>=60&&h.maxAgeSeconds<=86400))throw new Error('invalid-heartbeat');
+ let during:QuietHours|null;try{during=parseQuietHours(h.during);}catch{throw new Error('invalid-heartbeat');}
+ if(!during||during.start===during.end)throw new Error('invalid-heartbeat');
+ return {file:h.file,maxAgeMs:h.maxAgeSeconds*1000,during};
+}
 export interface MonitorOptions{run?:Runner;now?:()=>number;fetch?:NotifierOptions['fetchImpl'];releaseFetch?:ReleaseFetch;sleep?:NotifierOptions['sleep'];env?:Record<string,string|undefined>;log?:(message:string)=>void}
 export function createMonitor(config:ServerConfig,{run=exec,now=()=>Date.now(),fetch:fetchImpl=fetch,releaseFetch=fetch,sleep,env=process.env,log=message=>console.error(message)}:MonitorOptions={}) {
  const adguardRelease=createAdGuardReleaseCheck({fetchImpl:releaseFetch,now});
@@ -123,6 +132,7 @@ export function createMonitor(config:ServerConfig,{run=exec,now=()=>Date.now(),f
  if(config.stateDir!==undefined&&(typeof config.stateDir!=='string'||!path.isAbsolute(config.stateDir)))throw new Error('invalid-state-dir');
  const stateDir=config.stateDir as string|undefined;
  const alerts=alertOptions(config.alerts,hosts.map(h=>h.name));
+ const heartbeat=heartbeatOptions(config.heartbeat);
  const state=new Map<string,HostState>(hosts.map(h=>[h.name,{name:h.name,importantServices:h.importantServices,logUnits:h.logUnits,refreshSeconds:h.refreshSeconds,status:'loading',snapshot:null,lastAttempt:null,lastSuccess:null}]));
  // The default dashboard order: the listed hosts first, then the rest in configuration order. Viewers may override it per browser.
  const hostOrder=config.hostOrder??[];
@@ -226,8 +236,12 @@ export function createMonitor(config:ServerConfig,{run=exec,now=()=>Date.now(),f
  const stale=(h:HostState)=>!h.lastSuccess||!h.snapshot||now()-Date.parse(h.snapshot.collectedAt)>3*h.refreshSeconds*1000||Date.parse(h.snapshot.collectedAt)-now()>30000;
  async function handle(req:http.IncomingMessage,res:http.ServerResponse){res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
   if(!['GET','HEAD'].includes(req.method??'')){res.writeHead(405,{Allow:'GET, HEAD'});res.end();return;}
-  let url:URL,body:string|Buffer,type:string;try{url=new URL(req.url??'','http://localhost');}catch{res.writeHead(400);res.end();return;}
+  let url:URL,body:string|Buffer,type:string,status=200;try{url=new URL(req.url??'','http://localhost');}catch{res.writeHead(400);res.end();return;}
   if(url.pathname==='/healthz'){body=JSON.stringify({ok:true,service:'host-monitor'});type='application/json';}
+  else if(url.pathname==='/healthz/heartbeat'&&heartbeat){
+   const at=now(),ok=!inQuietHours(heartbeat.during,at)||await fs.stat(heartbeat.file).then(s=>at-s.mtimeMs<=heartbeat.maxAgeMs,()=>false);
+   status=ok?200:503;body=JSON.stringify({ok,service:'heartbeat'});type='application/json';
+  }
   else if(url.pathname==='/api/fleet'){body=JSON.stringify({schemaVersion:1,serverTime:new Date(now()).toISOString(),refreshSeconds:defaultRefresh,defaultOrder,hosts:[...state.values()].map(h=>({...h,stale:stale(h),...(beszel.has(h.name)?{beszel:beszelView(beszel.get(h.name)!)}:{})}))});type='application/json';}
   else if(url.pathname==='/api/events'){
    const limit=url.searchParams.has('limit')?Number(url.searchParams.get('limit')):100,host=url.searchParams.get('host')??undefined;
@@ -257,7 +271,7 @@ export function createMonitor(config:ServerConfig,{run=exec,now=()=>Date.now(),f
   }
   else if(assets.has(url.pathname)){const [file,mime]=assets.get(url.pathname)!;try{body=await fs.readFile(path.join(root,file));type=mime;}catch{res.writeHead(503);res.end();return;}}
   else{res.writeHead(404);res.end();return;}
-  res.writeHead(200,{'Content-Type':type+'; charset=utf-8'});res.end(req.method==='HEAD'?undefined:body);
+  res.writeHead(status,{'Content-Type':type+'; charset=utf-8'});res.end(req.method==='HEAD'?undefined:body);
  }
  // A handler failure answers 500; it must never become an unhandled rejection that stops the server.
  const server=http.createServer((req,res)=>{handle(req,res).catch(()=>{if(!res.headersSent)res.writeHead(500);res.end();});});
