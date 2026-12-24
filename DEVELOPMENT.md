@@ -178,7 +178,7 @@ acceptance scripts.
 The optional `heartbeat` object lets an external monitor notice that a job on the server host has stopped, by watching a file that the job rewrites on every run:
 
 ```json
-{"heartbeat":{"file":"/var/lib/example-job/state.json","maxAgeSeconds":900,"during":{"start":"11:15","end":"21:30","timeZone":"Asia/Taipei"}}}
+{"heartbeat":{"file":"/var/lib/example-job/state.json","maxAgeSeconds":600,"during":{"start":"10:00","end":"20:00","timeZone":"Asia/Tokyo"}}}
 ```
 
 `GET /healthz/heartbeat` returns HTTP 200 with `{"ok":true,"service":"heartbeat"}` when healthy, and HTTP 503 with `"ok":false` when the file is missing or its mtime is older than `maxAgeSeconds` (60 to 86400). The daily `during` window is required: start is inclusive, end is exclusive, and `timeZone` defaults to UTC. Outside it the endpoint is always healthy, so a failure still open when the window ends reads as recovered. Start the window at least `maxAgeSeconds` after the job's first run of the day.
