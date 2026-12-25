@@ -84,6 +84,8 @@ Snapshots include only running records. The collector and server independently a
 
 Host cards count running, working, waiting/idle, input-needed, and unknown-phase sessions. Details sort working first, then input-needed, waiting, idle, and unknown; within each phase recent terminal activity comes first. Activity age uses the terminal activity timestamp, without guessing from update time. An offline or stale host shows the retained list as **last known**, including a retained empty list. No browser session actions are provided.
 
+Each row shows one account, by the same rule for Claude and Codex: the effective account, otherwise the selected one, otherwise nothing. The account state never appears as a code, because `unsupported` describes the process that read the list, not the session; only `pending` and `failed` add a short note, and then the row shows the selected account. `codex_account` is read only for Codex sessions. Runtime mode, coordination mode, resumability, and update time stay in the snapshot and the API but are not shown; the unread count appears only above 0.
+
 Run fixture-backed acceptance with `node scripts/accept-sessions.ts <private-evidence-dir>` after `npm run build`. It launches its own headless browser against an isolated fixture server and checks desktop and 390 px layouts, escaping, counts, sorting, fields, and unknown/empty/disabled/stale/offline states. Like the live acceptance script it uses `HOST_MONITOR_PLAYWRIGHT_ROOT`; optionally set `HOST_MONITOR_CHROMIUM` to an installed Chromium executable. Playwright remains an external test tool, not a project dependency. Live installed-data acceptance remains a separate deployment gate.
 
 ### Interface language
@@ -122,7 +124,7 @@ and Forward. An empty or unknown fragment selects the default host. Run
 host navigation and tab acceptance at desktop and mobile widths. This uses
 headless Chrome and the same external Playwright resolution as live acceptance.
 
-Agent session rows have All, Working, and Waiting / idle filters. Their more-info disclosures default to expanded. One button above the list expands or collapses every row, including filtered rows; individual choices and bulk state survive polling and host switches for the current page session. Unknown, disabled, and empty inventories hide the button. Services,
+Agent session rows have All, Working, and Waiting / idle filters. Services,
 checks, recent events, disk capacity, and the fleet overview show category
 filters only when the current data has more than one non-empty category. These
 filters are client-side and reset to All on reload; no collector or API fields
@@ -165,12 +167,9 @@ The adapter fields follow [Beszel's stats types](https://github.com/henrygd/besz
 and [memory calculation](https://github.com/henrygd/beszel/blob/main/agent/system.go).
 Run `node scripts/accept-detail.ts <evidence-directory>` after `npm run build`
 for fixture-backed desktop (1440 px) and phone (390 px) acceptance of metrics,
-no-data/stale state, pinned layout, saved-order migration, tab reordering, bulk
-disclosures, and scroll/disclosure retention across two background refreshes.
-Add `large` as the final argument to check 100- and 1,000-row
-inventories: aggregate DOM scans must stay bounded on render, refresh, and bulk
-operations, while individual choices survive refreshes. It uses an isolated
-headless Chrome and the same external Playwright resolution as the other
+no-data/stale state, pinned layout, saved-order migration, tab reordering,
+session rows, and scroll retention across two background refreshes. It uses an
+isolated headless Chrome and the same external Playwright resolution as the other
 acceptance scripts.
 
 ### Heartbeat health

@@ -132,11 +132,10 @@ try{
  if(regressionCase){
   if(regressionCase==='r1'){
    await page.getByRole('tab',{name:'工作階段'}).click();
-   const details=page.locator('#agent-sessions .session-extra').first();await details.locator('summary').click();
    await page.getByRole('tab',{name:'工作階段'}).focus();
    await page.waitForResponse((response:any)=>new URL(response.url()).pathname==='/api/fleet');await page.waitForTimeout(100);
-   const activeId=await page.evaluate(()=>(globalThis as any).document.activeElement?.id),detailsOpen=await details.evaluate((node:any)=>node.open);
-   assert.deepEqual({activeId,detailsOpen},{activeId:'tab-agents',detailsOpen:false},'poll should preserve focused tab and session disclosure choices');
+   const activeId=await page.evaluate(()=>(globalThis as any).document.activeElement?.id);
+   assert.equal(activeId,'tab-agents','poll should preserve the focused tab');
   }else if(regressionCase==='r2'){
    await page.getByRole('tab',{name:'工作階段'}).click();const filters=page.locator('#agent-session-filters');
    await filters.getByRole('tab',{name:/全部/}).focus();await page.keyboard.press('ArrowRight');
@@ -178,8 +177,8 @@ try{
  }
  await page.getByRole('tab',{name:'工作階段'}).click();
  await page.locator('#agent-session-filters').getByRole('tab',{name:/工作中/}).click();assert.equal(await page.locator('#agent-sessions .agent-session:visible').count(),2);
- await page.locator('#agent-session-filters').getByRole('tab',{name:/等待 \/ 待命/}).click();assert.equal(await page.locator('#agent-sessions .agent-session:visible').count(),3);
- await page.locator('#agent-session-filters').getByRole('tab',{name:/全部/}).click();assert.equal(await page.locator('#agent-sessions .agent-session:visible').count(),6);
+ await page.locator('#agent-session-filters').getByRole('tab',{name:/等待 \/ 待命/}).click();assert.equal(await page.locator('#agent-sessions .agent-session:visible').count(),5);
+ await page.locator('#agent-session-filters').getByRole('tab',{name:/全部/}).click();assert.equal(await page.locator('#agent-sessions .agent-session:visible').count(),8);
  await page.getByRole('tab',{name:'服務'}).click();
  await page.locator('#service-filters').getByRole('tab',{name:/需要關注/}).click();assert.equal(await page.locator('#services tr').count(),1);
  await page.locator('#service-filters').getByRole('tab',{name:/全部/}).click();assert.equal(await page.locator('#services tr').count(),3);
