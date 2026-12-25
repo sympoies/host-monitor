@@ -74,7 +74,7 @@ export function parseSessionList(output:string,rules:LabelRule[]=[]):SessionInve
   const row=obj(value);
   if(!['running','stopped'].includes(row.status as string)||!text(row.agent,64))throw Error('invalid-session-list');
   if(row.status!=='running')continue;
-  const turn=obj(row.turn_state),account=obj(row.agent==='claude'?row.claude_account:row.codex_account);
+  const turn=obj(row.turn_state),account=obj(row.agent==='claude'?row.claude_account:row.agent==='codex'?row.codex_account:undefined);
   sessions.push(session({agent:row.agent,status:'running',phase:turn.schema_version==='agent-session.turn-state.v1'?turn.phase:'unknown',
    title:row.title,repoName:row.repo_name,label:label(row,rules),role:row.role,
    createdAt:row.created_at,updatedAt:row.updated_at,lastActivityAt:row.last_terminal_activity_at,phaseChangedAt:turn.phase_changed_at,

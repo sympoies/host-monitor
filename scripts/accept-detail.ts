@@ -29,16 +29,6 @@ const browser=await chromium.launch({headless:true,channel:'chrome',chromiumSand
 try{
  const page=await browser.newPage({locale:'zh-TW',viewport:{width:1440,height:1000}});
  const errors:string[]=[];page.on('pageerror',(error:Error)=>errors.push(error.message));
- if(mode==='large')await page.addInitScript(()=>{
-  const state=globalThis as typeof globalThis & {disclosureScans:{calls:number;rows:number}};
-  state.disclosureScans={calls:0,rows:0};
-  const query=Element.prototype.querySelectorAll;
-  Element.prototype.querySelectorAll=function(this:Element,selector:string){
-   const nodes=query.call(this,selector);
-   if(this.id==='agent-sessions'){state.disclosureScans.calls++;state.disclosureScans.rows+=nodes.length;}
-   return nodes;
-  } as typeof query;
- });
  await page.goto('http://127.0.0.1:'+address.port);await page.locator('#hosts .host').first().waitFor();
  const refresh=async()=>{const done=page.waitForResponse((r:{url():string})=>new URL(r.url()).pathname==='/api/events');await page.locator('#refresh').click();await done;};
  const capture=async(prefix:string)=>{
@@ -50,67 +40,28 @@ try{
  };
  const checkRefreshRetention=async()=>{
   await page.locator('#tab-agents').click();
-  const details=page.locator('#agent-sessions details');
   for(const [label,width,height] of [['phone',412,915],['desktop',1440,1000]] as const){
    await page.setViewportSize({width,height});
    const before=await page.evaluate(()=>{
-    const target=document.querySelectorAll<HTMLDetailsElement>('#agent-sessions details')[3];
+    const target=document.querySelectorAll<HTMLElement>('#agent-sessions .agent-session')[3];
     target.scrollIntoView({block:'center'});window.scrollBy(0,40);
     return window.scrollY;
    });
    assert.ok(before>0,`${label}: scrolled into the session list`);
    for(let cycle=0;cycle<2;cycle++){
-    await page.evaluate(()=>{(window as typeof window & {priorSessionNode?:Element}).priorSessionNode=document.querySelector('#agent-sessions details')!;});
+    await page.evaluate(()=>{(window as typeof window & {priorSessionNode?:Element}).priorSessionNode=document.querySelector('#agent-sessions .agent-session')!;});
     const fleetResponse=page.waitForResponse((r:{url():string})=>new URL(r.url()).pathname==='/api/fleet');
     const eventsResponse=page.waitForResponse((r:{url():string})=>new URL(r.url()).pathname==='/api/events');
     await page.evaluate(()=>document.querySelector<HTMLButtonElement>('#refresh')!.click());
     await fleetResponse;
     await eventsResponse;
-    await page.waitForFunction(()=>document.querySelector('#agent-sessions details')!==(window as typeof window & {priorSessionNode?:Element}).priorSessionNode);
+    await page.waitForFunction(()=>document.querySelector('#agent-sessions .agent-session')!==(window as typeof window & {priorSessionNode?:Element}).priorSessionNode);
    }
    const after=await page.evaluate(()=>window.scrollY);
    assert.ok(Math.abs(after-before)<=4,`${label}: scrollY changed from ${before} to ${after}`);
-   assert.equal(await details.evaluateAll((nodes:HTMLDetailsElement[])=>nodes.every(node=>node.open)),true,`${label}: expanded disclosures persist`);
   }
  };
- if(mode==='large'){
-  const results:{sessions:number;operation:string;calls:number;rows:number}[]=[];
-  const resetScans=()=>page.evaluate(()=>{(globalThis as typeof globalThis & {disclosureScans:{calls:number;rows:number}}).disclosureScans={calls:0,rows:0};});
-  const settle=async()=>{await page.evaluate(()=>new Promise<void>(resolve=>setTimeout(resolve,50)));};
-  const record=async(sessions:number,operation:string)=>{
-   await settle();
-   const scan=await page.evaluate(()=>(globalThis as typeof globalThis & {disclosureScans:{calls:number;rows:number}}).disclosureScans);
-   results.push({sessions,operation,...scan});
-  };
-  const details=page.locator('#agent-sessions details');
-  for(const sessions of [100,1000]){
-   api=structuredClone(fixture);
-   const inventory=api.hosts[0].snapshot.agentSessions,sample=inventory.sessions[0];
-   inventory.sessions=Array.from({length:sessions},(_,index)=>({...sample,title:'Example session '+index,createdAt:new Date(Date.parse(api.serverTime)-3600000+index).toISOString()}));
-   await page.reload();await page.waitForFunction((count:number)=>document.querySelectorAll('#agent-sessions details').length===count,sessions);
-   await record(sessions,'initial');
-   assert.equal(await details.evaluateAll((nodes:HTMLDetailsElement[])=>nodes.every(node=>node.open)),true);
-   await resetScans();await refresh();await record(sessions,'refresh');
-   await resetScans();await page.getByRole('button',{name:'全部收合',exact:true}).click();await record(sessions,'bulk-collapse');
-   assert.equal(await details.evaluateAll((nodes:HTMLDetailsElement[])=>nodes.every(node=>!node.open)),true);
-   await resetScans();await page.getByRole('button',{name:'全部展開',exact:true}).click();await record(sessions,'bulk-expand');
-   assert.equal(await details.evaluateAll((nodes:HTMLDetailsElement[])=>nodes.every(node=>node.open)),true);
-   await resetScans();await details.first().locator('summary').click();await record(sessions,'individual');
-   assert.equal(await details.first().evaluate((node:HTMLDetailsElement)=>node.open),false);
-   assert.equal(await page.getByRole('button',{name:'全部展開',exact:true}).count(),1);
-   await resetScans();await refresh();await record(sessions,'mixed-refresh');
-   assert.equal(await details.first().evaluate((node:HTMLDetailsElement)=>node.open),false,'real user collapse persists');
-   assert.equal(await details.nth(1).evaluate((node:HTMLDetailsElement)=>node.open),true,'other rows remain expanded');
-   await resetScans();await page.getByRole('button',{name:'全部展開',exact:true}).click();await record(sessions,'mixed-bulk-expand');
-   assert.equal(await details.evaluateAll((nodes:HTMLDetailsElement[])=>nodes.every(node=>node.open)),true);
- }
- console.log(JSON.stringify({disclosureScans:results}));
-  if(out)await fs.writeFile(path.join(out,'disclosure-scans.json'),JSON.stringify(results,null,2)+'\n');
-  for(const result of results){
-   assert.ok(result.calls<=3&&result.rows<=result.sessions*3,`bounded linear disclosure work for ${result.sessions} rows on ${result.operation}: ${result.calls} scans, ${result.rows} elements`);
- }
- assert.deepEqual(errors,[]);
- }else if(mode==='scroll-refresh'){
+ if(mode==='scroll-refresh'){
   await checkRefreshRetention();
  }else if(mode==='before'){
   await page.locator('#tab-agents').click();await capture('before');
@@ -133,30 +84,17 @@ try{
    const order=await tabs.allTextContents();await page.reload();await page.locator('#tab-agents').waitFor();assert.deepEqual(await tabs.allTextContents(),order);
    await page.evaluate(()=>localStorage.removeItem('host-monitor.hostTabs.v1'));await page.reload();await page.locator('#tab-agents').waitFor();
   }
-  if(mode==='all'||mode==='toggle'){
+  if(mode==='all'||mode==='sessions'){
    await page.locator('#tab-agents').click();
-   const details=page.locator('#agent-sessions details');
-   assert.equal(await details.count(),6);
-   assert.equal(await details.evaluateAll((nodes:HTMLDetailsElement[])=>nodes.every(n=>n.open)),true,'session details default expanded');
-   await page.getByRole('button',{name:'全部收合',exact:true}).click();
-   assert.equal(await details.evaluateAll((nodes:HTMLDetailsElement[])=>nodes.every(n=>!n.open)),true);
-   await refresh();assert.equal(await details.evaluateAll((nodes:HTMLDetailsElement[])=>nodes.every(n=>!n.open)),true,'collapse survives polling');
-   await page.locator('#agent-session-filters').getByRole('tab',{name:/工作中/}).click();
-   await page.getByRole('button',{name:'全部展開',exact:true}).click();
-   await page.locator('#agent-session-filters').getByRole('tab',{name:/全部/}).click();
-   assert.equal(await details.evaluateAll((nodes:HTMLDetailsElement[])=>nodes.every(n=>n.open)),true,'toggle includes filtered rows');
-   await details.first().locator('summary').click();await refresh();
-   assert.equal(await details.first().evaluate((node:HTMLDetailsElement)=>node.open),false,'individual collapse survives polling');
-   await page.locator('#hosts .host').filter({hasText:'android-a'}).click();
-   assert.equal(await page.locator('#toggle-session-details').isVisible(),false);
-   await page.locator('#hosts .host').first().click();
-   assert.equal(await details.first().evaluate((node:HTMLDetailsElement)=>node.open),false,'individual choice survives host switches');
-   await page.getByRole('button',{name:'全部展開',exact:true}).click();
+   assert.equal(await page.locator('#agent-sessions .agent-session').count(),8);
+   const gradients=await page.locator('#agent-sessions .agent-agy linearGradient').evaluateAll((nodes:Element[])=>nodes.map(node=>node.id));
+   assert.equal(gradients.length,2);assert.equal(new Set(gradients).size,2,'each agy mark owns its gradient');
    await capture('after');
-   await page.setViewportSize({width:390,height:844});
-   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-   await page.getByRole('button',{name:'全部收合',exact:true}).click();
-   assert.equal(await details.evaluateAll((nodes:HTMLDetailsElement[])=>nodes.every(n=>!n.open)),true);
+   for(const width of [1440,390]){
+    await page.setViewportSize({width,height:844});
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    assert.ok(await page.locator('#agent-sessions .session-details').evaluateAll((nodes:HTMLElement[])=>nodes.every(node=>new Set([...node.children].map(child=>(child as HTMLElement).offsetTop)).size===1)),`${width}px: session details stay on one line`);
+   }
    await page.setViewportSize({width:1440,height:1000});
   }
   if(mode==='all'||mode==='metrics'){
@@ -183,5 +121,5 @@ try{
   }
   assert.deepEqual(errors,[]);
  }
- console.log(JSON.stringify({ok:true,mode,widths:mode==='large'?[1440]:mode==='scroll-refresh'?[412,1440]:[1440,390]}));
+ console.log(JSON.stringify({ok:true,mode,widths:mode==='scroll-refresh'?[412,1440]:[1440,390]}));
 }finally{await browser.close();await new Promise<void>(resolve=>server.close(()=>resolve()));}
