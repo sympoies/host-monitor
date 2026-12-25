@@ -62,10 +62,11 @@ test('agy sessions show their own mark with gradient ids unique per row, and nev
  assert.equal(new Set(ids).size,2);assert.doesNotMatch(rows[0].text,/account|unknown|unsupported/i);
 });
 test('a row keeps creation time and positive unread count but no internal values or repeated role',()=>{
- const row={agent:'codex',role:'worker'};
+ const row={agent:'codex',role:'worker',lineage:{depth:1}};
+ assert.equal(collected(row)[0].lineageDepth,1,'the collected field stays');
  for(const locale of ['en','zh-TW']){
   const shown=text(row,locale);assert.ok(shown.includes(locale==='en'?'Created 1 h':'建立 1 小時前'),shown);
-  assert.doesNotMatch(shown,/interactive|advisory|resumable|updated|unread|可續接|更新|未讀|More info|更多資訊/i);assert.equal(shown.split('worker').length,2,'role shown once');
+  assert.doesNotMatch(shown,/interactive|advisory|resumable|updated|unread|可續接|更新|未讀|More info|更多資訊|lineage|階層/i);assert.equal(shown.split('worker').length,2,'role shown once');
  }
  assert.match(text({...row,unread_message_count:2}),/Unread 2/);
 });

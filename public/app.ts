@@ -121,7 +121,7 @@ function renderSessions(host:HostView){
   if(session.label||session.role){const label=session.label||session.role||t('session.roleOther'),badge=el('span',label,'session-role role-'+roleTone(session.label,session.role));badge.title=label;header.append(badge);}
  header.append(agentMark(session.agent));row.dataset.phase=session.phase;row.hidden=sessionFilter==='working'?session.phase!=='working':sessionFilter==='waiting'?!['waiting','idle'].includes(session.phase):false;row.append(header,el('div',session.title??t('session.untitled'),'session-title'),el('div',session.repoName??t('session.repoUnknown'),'session-repo'),el('div',t('session.activity',{age:age(session.lastActivityAt)}),'session-activity'));
   const details=el('div',undefined,'session-details');
-  for(const value of [t('session.created',{age:age(session.createdAt)}),sessionAccount(session),session.unreadMessageCount?t('session.unread',{n:session.unreadMessageCount}):'',session.lineageDepth!==undefined?t('session.lineage',{n:session.lineageDepth}):''])if(value)details.append(el('span',value));
+  for(const value of [t('session.created',{age:age(session.createdAt)}),sessionAccount(session),session.unreadMessageCount?t('session.unread',{n:session.unreadMessageCount}):''])if(value)details.append(el('span',value));
   row.append(details);panel.append(row);
  }
 }
