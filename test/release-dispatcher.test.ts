@@ -4,7 +4,7 @@ const {version}=JSON.parse(await fs.readFile(root+'/package.json','utf8'));
 const ARTIFACT='a'.repeat(64);
 const git=(cwd:string,...args:string[])=>exec('git',['-c','user.name=Test','-c','user.email=test@example.invalid','-c','commit.gpgsign=false','-c','tag.gpgsign=false',...args],{cwd,env:{...process.env,GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_SYSTEM:'/dev/null'}});
 // A throwaway repository with a bare remote and a stubbed packager: nothing here can touch the real repository or its tags.
-async function fixture(opts:{version?:string;devlog?:string;remoteTag?:string}={}){
+async function fixture(opts:{version?:string;devlog?:string;pending?:string;remoteTag?:string}={}){
  const tmp=await fs.mkdtemp(path.join(os.tmpdir(),'host-monitor-dispatch-'));
  const remote=tmp+'/remote.git',repo=tmp+'/repo';
  await exec('git',['init','--bare','--initial-branch=main',remote]);
@@ -15,6 +15,7 @@ async function fixture(opts:{version?:string;devlog?:string;remoteTag?:string}={
  await fs.writeFile(repo+'/package.json',JSON.stringify({name:'fixture',version}));
  await fs.writeFile(repo+'/docs/devlog/README.md','# Development log\n');
  await fs.writeFile(repo+'/docs/devlog/2026-01.md',opts.devlog??`# 2026-01\n\n## 2026-01-02 - ${version}: fixture release\n`);
+ if(opts.pending){await fs.mkdir(repo+'/docs/devlog/pending');await fs.writeFile(repo+'/docs/devlog/pending/2026-01-02-release.md',opts.pending);}
  await fs.writeFile(repo+'/scripts/package-release.sh',`#!/usr/bin/env bash\nset -euo pipefail\nmkdir -p "$1"\nprintf '%s\\n' ${ARTIFACT} >"$1/artifact-id"\nprintf '{"version":"${version}","artifact":"${ARTIFACT}","tarball":"x.tar.gz"}\\n'\n`);
  await git(repo,'add','-A');await git(repo,'commit','-m','fixture');
  await git(repo,'remote','add','origin',remote);await git(repo,'push','origin','main');
@@ -52,6 +53,10 @@ test('dry-run reports the planned version, tag, artifact, and steps without muta
   assert.equal((await git(f.repo,'tag','--list')).stdout,'');
   assert.equal((await exec('git',['tag','--list'],{cwd:f.remote})).stdout,'');
  }finally{await f.done();}
+});
+test('dry-run accepts a release entry that is still a pending fragment',async()=>{
+ const f=await fixture({devlog:'# 2026-01\n',pending:'## 2026-01-02 - 1.2.3: fixture release\n'});
+ try{const r=await f.run(['--dry-run']);assert.equal(r.code,0,r.stderr);}finally{await f.done();}
 });
 test('dry-run refuses a missing devlog entry, an existing tag, and an unmerged commit',async()=>{
  let f=await fixture({devlog:'# 2026-01\n\n## 2026-01-02 - 9.9.9: other\n'});
