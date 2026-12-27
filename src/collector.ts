@@ -4,6 +4,7 @@ import {collectSessions} from './sessions.ts';
 import type {SessionConfig} from './sessions.ts';
 import fs from 'node:fs/promises';
 import os from 'node:os';
+import path from 'node:path';
 import {execFile,spawn} from 'node:child_process';
 import {promisify} from 'node:util';
 import {pathToFileURL} from 'node:url';
@@ -24,15 +25,34 @@ const unitName=(name:unknown,suffix='service'):name is string=>{
 };
 interface UnitFileRow{unit_file:string;state?:string}
 interface UnitRow{unit:string;description?:string;active?:string;sub?:string}
-export async function collectSystemd(scope:string,required:string[]=[],run:Run=command):Promise<Service[]> {
+// PID 1 spends several milliseconds on each unit in `systemctl show`, so details are kept between refreshes. Each refresh is
+// a new process, so they are kept in a file in the collecting user's private runtime directory. It holds only the unit
+// properties requested below; without a usable file every unit is queried.
+interface CachedUnit{at:number;props:Record<string,string>}
+const UNIT_DETAIL_MS=600000;
+async function readUnitCache(file:string):Promise<Map<string,CachedUnit>> {try{return new Map(Object.entries(JSON.parse(await fs.readFile(file,'utf8'))));}catch{return new Map();}}
+async function writeUnitCache(file:string,units:Map<string,CachedUnit>):Promise<void> {
+ const next=file+'.'+process.pid;
+ try{await fs.writeFile(next,JSON.stringify(Object.fromEntries(units)),{mode:0o600});await fs.rename(next,file);}catch{await fs.rm(next,{force:true}).catch(()=>{});}
+}
+export async function collectSystemd(scope:string,required:string[]=[],run:Run=command,{dir,now=Date.now()}:{dir?:string;now?:number}={}):Promise<Service[]> {
  const prefix=scope==='user'?['--user']:[];
  const files=JSON.parse(await run('systemctl',[...prefix,'list-unit-files','--type=service','--no-pager','--output=json'])) as UnitFileRow[];
  const loaded=JSON.parse(await run('systemctl',[...prefix,'list-units','--all','--type=service','--no-pager','--output=json'])) as UnitRow[];
  const names=[...new Set([...files.map(r=>r.unit_file),...loaded.map(r=>r.unit),...required])].filter(name=>unitName(name));
  const queryNames=names.filter(name=>!name.endsWith('@.service'));
- const props=queryNames.length?parseProperties(await run('systemctl',[...prefix,'show','--no-pager','--property=Id,Names,Description,ActiveState,SubState,Type,Result,UnitFileState,ExecMainStatus,MemoryCurrent,ExecMainExitTimestamp,ActiveEnterTimestamp,Triggers,NRestarts','--',...queryNames])):[];
- const byId=new Map<string,Record<string,string>>();for(const p of props)for(const name of [p.Id,...(p.Names||'').split(/\s+/)])if(name)byId.set(name,p);
  const byLoaded=new Map(loaded.map(p=>[p.unit,p]));
+ const file=dir&&path.join(dir,`host-monitor-${scope}-units.json`),cache=file?await readUnitCache(file):new Map<string,CachedUnit>();
+ // list-units names an alias only by its primary unit and omits units that are not loaded, which are inactive.
+ const fresh=(name:string)=>{
+  const c=cache.get(name);if(!c?.props||required.includes(name)||!(now>=c.at&&now-c.at<UNIT_DETAIL_MS))return false;
+  const r=byLoaded.get(name)??byLoaded.get(c.props.Id);return c.props.ActiveState===(r?.active??'inactive')&&c.props.SubState===(r?.sub??'dead');
+ };
+ const byId=new Map<string,Record<string,string>>(),kept=new Map<string,CachedUnit>(),asked:string[]=[];
+ for(const name of queryNames)if(fresh(name)){const c=cache.get(name)!;kept.set(name,c);byId.set(name,c.props);}else asked.push(name);
+ const props=asked.length?parseProperties(await run('systemctl',[...prefix,'show','--no-pager','--property=Id,Names,Description,ActiveState,SubState,Type,Result,UnitFileState,ExecMainStatus,MemoryCurrent,ExecMainExitTimestamp,ActiveEnterTimestamp,Triggers,NRestarts','--',...asked])):[];
+ for(const p of props)for(const name of [p.Id,...(p.Names||'').split(/\s+/)])if(name)byId.set(name,p);
+ if(file){for(const name of asked){const p=byId.get(name);if(p)kept.set(name,{at:now,props:p});}await writeUnitCache(file,kept);}
  return names.map(name=>{const p:Record<string,string|undefined>=byId.get(name)??(name.endsWith('@.service')?{ActiveState:'inactive',Type:'template'}:{}),r:Partial<UnitRow>=byLoaded.get(name)??{},f=files.find(r=>r.unit_file===name);
   const unit={name,scope,description:p.Description||r.description||name,installed:f?.state||p.UnitFileState||'generated',active:p.ActiveState||r.active||'unknown',sub:p.SubState||r.sub||'',type:p.Type||'',result:p.Result||'',exitCode:p.ExecMainStatus?Number(p.ExecMainStatus):null,memoryBytes:/^\d+$/.test(p.MemoryCurrent||'')?Number(p.MemoryCurrent):null,lastExit:p.ExecMainExitTimestamp||null,lastStarted:p.ActiveEnterTimestamp||null,triggers:p.Triggers||'',restarts:/^\d+$/.test(p.NRestarts||'')?Number(p.NRestarts):null,required:required.includes(name)};
   return {...unit,health:classifyUnit(unit,required)};
@@ -132,7 +152,7 @@ export async function collect(config:HostConfig,{platform=process.platform,hostn
   part('memory',async()=>parseMeminfo(await fs.readFile('/proc/meminfo','utf8')),value=>result.memory=value),
   part('disks',async()=>parseDisks(await command('df',['-B1','--exclude-type=fuse.portal','--output=source,fstype,size,used,avail,pcent,target'])),value=>result.disks=value),
   ...scopes.flatMap(scope=>[
-   part(scope+' services',()=>collectSystemd(scope,config.required?.[scope]??[]),v=>result.services.push(...v)),
+   part(scope+' services',()=>collectSystemd(scope,config.required?.[scope]??[],command,{dir:process.env.XDG_RUNTIME_DIR}),v=>result.services.push(...v)),
    part(scope+' failed units',()=>failed(scope),v=>result.failedUnits.push(...v)),
    part(scope+' journal',()=>journal(scope,command,journalRules),v=>result.journalErrors.push(...v)),
   ]),

@@ -1,0 +1,64 @@
+import {test} from 'node:test';
+import type {TestContext} from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {collectSystemd} from '../src/collector.ts';
+
+interface Unit{active:string;sub:string;memory:number;loaded?:boolean;aliases?:string[]}
+// A fake systemd that records which units each `show` asks for. Like systemctl, list-units reports only the primary
+// name of loaded units, while list-unit-files and show also accept aliases.
+function systemd(units:Record<string,Unit>){
+ const shows:string[][]=[];
+ const run=async(_bin:string,args:string[])=>{
+  if(args.includes('list-unit-files'))return JSON.stringify(Object.entries(units).flatMap(([name,u])=>[name,...u.aliases??[]]).map(unit_file=>({unit_file,state:'enabled'})));
+  if(args.includes('list-units'))return JSON.stringify(Object.entries(units).filter(([,u])=>u.loaded!==false).map(([unit,u])=>({unit,active:u.active,sub:u.sub})));
+  const names=args.slice(args.indexOf('--')+1);shows.push(names);
+  return names.map(name=>{const [id,u]=Object.entries(units).find(([key,u])=>key===name||u.aliases?.includes(name))!;return `Id=${id}\nNames=${[id,...u.aliases??[]].join(' ')}\nActiveState=${u.active}\nSubState=${u.sub}\nType=simple\nResult=success\nMemoryCurrent=${u.memory}`;}).join('\n\n');
+ };
+ return {run,shows};
+}
+const running=(memory=1):Unit=>({active:'active',sub:'running',memory});
+async function runtimeDir(t:TestContext){const dir=await fs.mkdtemp(path.join(os.tmpdir(),'host-monitor-cache-'));t.after(()=>fs.rm(dir,{recursive:true}));return dir;}
+
+test('a refresh asks systemd only about required units, units whose state changed, and results older than ten minutes',async t=>{
+ const dir=await runtimeDir(t);
+ const units:Record<string,Unit>={'required.service':running(),'steady.service':running(),'aliased.service':{...running(),aliases:['alias.service']},'unloaded.service':{active:'inactive',sub:'dead',memory:1,loaded:false}};
+ const {run,shows}=systemd(units);
+ const refresh=async(now:number)=>{shows.length=0;const rows=await collectSystemd('system',['required.service'],run,{dir,now});return {asked:shows.flat().sort(),memory:Object.fromEntries(rows.map(r=>[r.name,r.memoryBytes])),active:Object.fromEntries(rows.map(r=>[r.name,r.active]))};};
+ const every=['alias.service','aliased.service','required.service','steady.service','unloaded.service'];
+ assert.deepEqual((await refresh(0)).asked,every);
+
+ for(const unit of Object.values(units))unit.memory=2;
+ const unchanged=await refresh(60_000);
+ assert.deepEqual(unchanged.asked,['required.service']);
+ assert.deepEqual(unchanged.memory,{'required.service':2,'steady.service':1,'aliased.service':1,'alias.service':1,'unloaded.service':1});
+
+ Object.assign(units['steady.service'],{active:'failed',sub:'failed'});
+ const changed=await refresh(120_000);
+ assert.deepEqual(changed.asked,['required.service','steady.service']);
+ assert.equal(changed.active['steady.service'],'failed');
+ assert.equal(changed.memory['steady.service'],2);
+
+ assert.deepEqual((await refresh(599_999)).asked,['required.service']);
+ assert.deepEqual((await refresh(600_000)).asked,every.filter(name=>name!=='steady.service'));
+});
+
+test('a unit that changed between the list and the detail query is asked again',async t=>{
+ const dir=await runtimeDir(t),units={'racy.service':running()},{run,shows}=systemd(units);
+ // The first detail query sees the unit restarting although the list already said running.
+ await collectSystemd('system',[],async(bin,args)=>{const text=await run(bin,args);return args.includes('show')?text.replace('SubState=running','SubState=auto-restart'):text;},{dir,now:0});
+ const [row]=await collectSystemd('system',[],run,{dir,now:60_000});
+ assert.equal(shows.length,2);assert.equal(row.sub,'running');
+});
+
+test('without a usable cache every refresh asks about every unit',async t=>{
+ const dir=await runtimeDir(t),{run,shows}=systemd({'steady.service':running()});
+ for(const target of [undefined,path.join(dir,'missing')])for(const now of [0,60_000])assert.equal((await collectSystemd('system',[],run,{dir:target,now}))[0].active,'active');
+ assert.equal(shows.length,4);
+ await collectSystemd('system',[],run,{dir,now:0});
+ for(const file of await fs.readdir(dir))await fs.writeFile(path.join(dir,file),'{"steady');
+ assert.equal((await collectSystemd('system',[],run,{dir,now:60_000}))[0].active,'active');
+ assert.equal(shows.length,6);
+});
