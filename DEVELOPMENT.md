@@ -148,15 +148,17 @@ GPU entries contain only `name` and `busy` (%).
 
 Status is `ok`, `stale` when the newest record is over ten minutes old when the
 fleet is served (it ages between hub reads), or `unavailable` when the hub
-cannot be read, the system is unknown, credentials are missing, or no usable
-record exists. A failed read retains the previous metrics and times in the API
-with an unavailable status.
+cannot be read, the system of a host with an agent is unknown, credentials are
+missing, or no usable record exists. A failed read retains the previous metrics
+and times in the API with an unavailable status.
 
 Cards, pinned metrics, and disk rows display values only from an `ok` reading.
 Otherwise they show no data and a reason (unconfigured, stale, unreadable, or
 missing metric); retained values are never presented as current. Fresh detail
 metrics show the Beszel record time and age. Agentless external hosts use the
-same hub metrics without a second collector.
+same hub metrics without a second collector. When the hub answers but has no
+system for an agentless host, the host has no `beszel` object and the page says
+Beszel is not configured; any failed read is still `unavailable`.
 
 Hub trouble never changes the host's own `status` or creates attention items:
 Beszel owns resource threshold alerts. Disk rows use the same layout as

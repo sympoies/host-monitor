@@ -22,8 +22,8 @@ function hub({down=false,age=0,known=['Mac-A']}={}){
  };
  return Object.assign(state,{fetchImpl});
 }
-async function running(h:ReturnType<typeof hub>,resources:string,fn:(m:ReturnType<typeof createMonitor>,fleet:()=>Promise<any>)=>Promise<void>,extra:object={}){
- const monitor=createMonitor({hosts:[mac],beszel,...extra} as any,{now:()=>at,env,fetch:h.fetchImpl as any,run:async()=>({stdout:JSON.stringify(snapshot(resources))})});
+async function running(h:ReturnType<typeof hub>,resources:string,fn:(m:ReturnType<typeof createMonitor>,fleet:()=>Promise<any>)=>Promise<void>,extra:object={},run=async()=>({stdout:JSON.stringify(snapshot(resources))})){
+ const monitor=createMonitor({hosts:[mac],beszel,...extra} as any,{now:()=>at,env,fetch:h.fetchImpl as any,run});
  monitor.server.listen(0,'127.0.0.1');await once(monitor.server,'listening');const base='http://127.0.0.1:'+(monitor.server.address() as net.AddressInfo).port;
  try{await fn(monitor,async()=>(await fetch(base+'/api/fleet')).json());}finally{monitor.stop();await new Promise(r=>monitor.server.close(r));}
 }
@@ -72,6 +72,21 @@ test('a system the hub does not know and missing credentials are unavailable, no
  await running(hub({known:[]}),'external',async(m,fleet)=>{await m.refresh();assert.equal((await fleet()).hosts[0].beszel.status,'unavailable');});
  const h=hub(),monitor=createMonitor({hosts:[mac],beszel},{now:()=>at,env:{},fetch:h.fetchImpl as any,run:async()=>({stdout:JSON.stringify(snapshot('external'))})});
  await monitor.refresh();assert.equal(h.calls.length,0);
+});
+// An agentless host has no agent to register, so only a system the hub does not know means "not configured"; a failed read stays unavailable.
+const agentless={hosts:[{name:'mac-a',ssh:'mac-a',agentless:true}]};
+const agentlessRun=async()=>({stdout:['host-monitor-agentless-v1','{ sec = 1759000000, usec = 0 } Sat Sep 27 00:00:00 2025','10','Example CPU','25.0.0','host-monitor-agentless-end',''].join('\n')});
+test('an agentless host without a hub registration has no Beszel state',async()=>{
+ const h=hub({known:[]});await running(h,'external',async(m,fleet)=>{
+  await m.refresh();const host=(await fleet()).hosts[0];
+  assert.equal(host.status,'online');assert.equal(host.snapshot.agentless,true);assert.ok(h.calls.some(c=>c.url.startsWith('/api/collections/systems/records')));assert.equal(host.beszel,undefined);
+ },agentless,agentlessRun);
+});
+test('an agentless host whose hub read fails is unavailable',async()=>{
+ const h=hub();await running(h,'external',async(m,fleet)=>{
+  await m.refresh();assert.equal((await fleet()).hosts[0].beszel.status,'ok');
+  h.down=true;await m.refresh();const host=(await fleet()).hosts[0];assert.equal(host.status,'online');assert.equal(host.beszel.status,'unavailable');assert.equal(host.beszel.lastSuccess,collectedAt);
+ },agentless,agentlessRun);
 });
 test('a hub record older than the staleness limit is reported stale', async()=>{
  await running(hub({age:11*60*1000}),'external',async(m,fleet)=>{await m.refresh();const host=(await fleet()).hosts[0];assert.equal(host.beszel.status,'stale');assert.equal(host.beszel.disks.length,5);assert.equal(host.beszel.cpuBusy,3.1);});
