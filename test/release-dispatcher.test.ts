@@ -70,6 +70,29 @@ test('dry-run refuses a missing devlog entry, an existing tag, and an unmerged c
   const r=await f.run(['--dry-run']);assert.equal(r.code,65);assert.match(r.stderr,/is not merged into origin\/main/);
  }finally{await f.done();}
 });
+test('dry-run refuses to package without installed node_modules',async () => {
+ const f=await fixture();
+ try{
+  await fs.rmdir(f.repo+'/node_modules');
+  const r=await f.run(['--dry-run']);
+  assert.equal(r.code,65);assert.match(r.stderr,/node_modules is missing; run npm ci first/);assert.doesNotMatch(r.stdout,/^artifact:/m);
+ }finally{await f.done();}
+});
+test('execute fetches the remote branch before the merged check and refuses when the fetch fails',async () => {
+ const f=await fixture();
+ try{
+  await fs.writeFile(f.repo+'/other.txt','x');await git(f.repo,'add','-A');await git(f.repo,'commit','-m','next');await git(f.repo,'push','origin','main');
+  // The commit is merged on the remote, but this checkout has not fetched that yet.
+  await git(f.repo,'update-ref','refs/remotes/origin/main','HEAD~1');
+  const stale=await f.run(['--dry-run']);assert.equal(stale.code,65);assert.match(stale.stderr,/is not merged into origin\/main/);
+  // Stopping at validation keeps the run short of any tag.
+  const fetched=await f.run(['--execute'],{STUB_VALIDATE_FAIL:'1'});assert.match(fetched.stderr,/validate failed; no tag was created/);
+  assert.deepEqual(await f.calls(),['npm ci','npm run validate']);
+  await fs.rm(f.remote,{recursive:true});
+  const failed=await f.run(['--execute']);assert.equal(failed.code,65);assert.match(failed.stderr,/cannot fetch origin\/main/);
+  assert.deepEqual(await f.calls(),['npm ci','npm run validate']);assert.equal((await git(f.repo,'tag','--list')).stdout,'');
+ }finally{await f.done();}
+});
 test('execute refuses before tagging when the tree is dirty or the commit is not checked out',async()=>{
  const f=await fixture();
  try{
