@@ -28,7 +28,7 @@ A host configuration may set `journal` to keep known-noisy units out of attentio
 | --- | --- | --- |
 | `journal.threshold` | `1` | Errors (priority `err` and above on Linux, `error` messages on macOS) a unit must reach within the window before it raises `journal` attention. An integer from 1 to 2000, the Linux sample size (see below). |
 | `journal.windowMinutes` | `60` | The counting window in minutes, 1 to 1440. It is passed to `journalctl --since` and `log show --last`. |
-| `journal.benign` | `[]` | A list of `{unit, messageGlob?}` rules. `unit` is a unit name (a launchd label on macOS) in which `*` matches any characters, such as `session-*.scope`. `messageGlob`, when present, must match the whole message, such as `Interface * not found`. `*` is its only special character; every other character, including a backslash or regular-expression syntax, is literal text. Each pattern is at most 256 characters. Any other key, such as `message`, is rejected. |
+| `journal.benign` | `[]` | A list of `{unit, messageGlob?}` rules. `unit` is a unit name (a launchd label on macOS) in which `*` matches any characters, such as `session-*.scope`. `messageGlob`, when present, must match the whole message, such as `Interface * not found`. `*` is its only special character; every other character, including a backslash or regular-expression syntax, is literal text. Each pattern is at most 256 characters and needs a character other than `*`, so a rule that matches everything is rejected. Any other key, such as `message`, is rejected. |
 
 On Linux, each scope reads only its newest 2000 error rows within the window, before benign rules are applied. Benign rows share that sample, so a flood of benign errors can push older errors from other units out of the count. macOS counts every matching error in the window. Patterns are matched by a linear scan, so a rule cannot stall a refresh.
 
@@ -59,6 +59,8 @@ The output must end with its completion marker or the attempt fails as a whole; 
 The snapshot has `platform: android`, battery level, health, temperature, status and power source, protection, thermal status and HAL sensors, memory, a `/data` disk row, and two services: the required `sshd` (it must run as the Termux app's user) and the optional `tailscale` app.
 
 Android attention replaces the Linux memory and disk thresholds: battery temperature at or above 45 °C (error), battery health other than good (error; warning when unknown), `/data` at or above 90% (warning; error at 95%), battery protection off while on external power (warning), and `sshd` not running (a required service error).
+
+A device that nothing reaches over SSH can waive that requirement in its server host entry: `"required": {"ignore": ["sshd"]}`. A stopped `sshd` then raises no attention or alert. The service stays in the snapshot with `required: false` and `waived: true`, and the dashboard marks it "Not required on this host". An alert already sent for it is retired without a recovery message when the server restarts with the waiver. `sshd` is the only name accepted. An unknown name, another key, or `required` on a host entry without `adb` makes the server refuse to start with `invalid-hosts`. Other hosts need no waiver, because their collector configuration lists the required services itself.
 
 A device that is detached, offline, or unauthorized marks only its host offline and, by default, never raises an offline alert, because an unplugged phone is an expected state.
 
@@ -154,7 +156,10 @@ Status is `ok`, `stale` when the newest record is over ten minutes old when the
 fleet is served (it ages between hub reads), or `unavailable` when the hub
 cannot be read, the system is unknown, credentials are missing, or no usable
 record exists. A failed read retains the previous metrics and times in the API
-with an unavailable status.
+with an unavailable status. The one exception is an agentless host that the hub
+does not know, that has no `beszelName`, and that has not been read since the
+server started: it has no `beszel` object, and the page says Beszel is not
+configured.
 
 Cards, pinned metrics, and disk rows display values only from an `ok` reading.
 Otherwise they show no data and a reason (unconfigured, stale, unreadable, or

@@ -5,7 +5,8 @@ import type {SessionInventory} from './sessions.ts';
 export type Health='ok'|'error'|'idle'|'inactive'|'transition'|'unknown';
 export interface MemInfo{total:number;available:number;used:number;swapTotal:number;swapUsed:number}
 export interface Disk{source:string;type:string;total:number;used:number;available:number;percent:number;mount:string}
-export interface Service{name:string;scope:string;health:Health;manager?:string;description?:string;installed?:string;active?:string;sub?:string;type?:string;result?:string;exitCode?:number|null;memoryBytes?:number|null;lastExit?:string|null;lastStarted?:string|null;triggers?:string;restarts?:number|null;required?:boolean}
+/** `waived` marks a normally required process that the host's configuration does not require; it is then never `required`. */
+export interface Service{name:string;scope:string;health:Health;manager?:string;description?:string;installed?:string;active?:string;sub?:string;type?:string;result?:string;exitCode?:number|null;memoryBytes?:number|null;lastExit?:string|null;lastStarted?:string|null;triggers?:string;restarts?:number|null;required?:boolean;waived?:boolean}
 export interface FailedUnit{scope:string;name:string;active?:string;sub?:string}
 export interface Container{name:string;image:string;state:string;status:string;health:string}
 /** `benign` entries count lines matched by the host's benign-unit allowlist; they are information, never attention. */
@@ -66,8 +67,10 @@ export function journalPolicy(config:JournalConfig={}):JournalPolicy {
   const bad=()=>new Error('invalid-journal-config'),int=(v:unknown,fallback:number,max:number)=>{if(v===undefined)return fallback;if(!Number.isInteger(v)||(v as number)<1||(v as number)>max)throw bad();return v as number;};
   if(!config||typeof config!=='object'||Object.keys(config).some(k=>!['threshold','windowMinutes','benign'].includes(k))||config.benign!==undefined&&!Array.isArray(config.benign))throw bad();
   // Unit and message rules are whole-string globs in which only `*` is special; matching is a linear scan, so no rule can stall a refresh.
+  // A pattern needs a character other than `*`: one that matches everything would hide errors nobody reviewed.
+  const pattern=(v:unknown)=>typeof v==='string'&&/[^*]/.test(v)&&v.length<=256;
   const rules=(config.benign??[]).map(rule=>{
-    if(!rule||typeof rule.unit!=='string'||!rule.unit||rule.unit.length>256||Object.keys(rule).some(k=>!['unit','messageGlob'].includes(k))||rule.messageGlob!==undefined&&(typeof rule.messageGlob!=='string'||!rule.messageGlob||rule.messageGlob.length>256))throw bad();
+    if(!rule||!pattern(rule.unit)||Object.keys(rule).some(k=>!['unit','messageGlob'].includes(k))||rule.messageGlob!==undefined&&!pattern(rule.messageGlob))throw bad();
     return {unit:globMatcher(rule.unit),message:rule.messageGlob===undefined?undefined:globMatcher(rule.messageGlob)};
   });
   return {threshold:int(config.threshold,1,JOURNAL_SAMPLE),windowMinutes:int(config.windowMinutes,60,1440),readsMessages:rules.some(r=>r.message),

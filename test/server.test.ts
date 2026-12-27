@@ -78,6 +78,23 @@ test('an adb host is collected by the server with one adb shell call and parsed 
   assert.deepEqual(j.hosts.map((h:any)=>[h.name,h.status,h.snapshot.host,h.snapshot.android.battery.level]),[['phone-a','online','phone-a',84],['phone','online','phone',84]]);
  }finally{monitor.stop();await new Promise(r=>monitor.server.close(r));}
 });
+test('an adb host entry may waive only the known required process, and only on an adb host',()=>{
+ const bad:object[]=[{adb:{serial:'X'},required:{ignore:['ssh']}},{adb:{serial:'X'},required:{ignore:['tailscale']}},{adb:{serial:'X'},required:{ignore:['']}},{adb:{serial:'X'},required:{ignore:'sshd'}},{adb:{serial:'X'},required:{}},{adb:{serial:'X'},required:null},{adb:{serial:'X'},required:['sshd']},{adb:{serial:'X'},required:{ignore:['sshd'],user:[]}},{ssh:'collector-a',required:{ignore:['sshd']}}];
+ for(const entry of bad)assert.throws(()=>createMonitor({hosts:[{name:'phone-a',...entry}]}),/invalid-hosts/,JSON.stringify(entry));
+});
+test('waiving a process that already alerted retires the alert without a recovery message',async()=>{
+ const fs=await import('node:fs/promises'),os=await import('node:os'),path=await import('node:path'),noSshd=adbOutput.replace(/^\S+\s+sshd\n/m,'');assert.notEqual(noSshd,adbOutput);
+ for(const required of [undefined,{ignore:['sshd']}]){
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'host-monitor-waiver-'));try{
+   await fs.writeFile(path.join(dir,'alert-state.json'),JSON.stringify({'phone-a':{active:[{kind:'service',title:'sshd',severity:'error',detail:'user · inactive · not running'}],offlineAlerted:false}}));
+   const posts:unknown[]=[],monitor=createMonitor({stateDir:dir,alerts:{webhookUrl:'http://127.0.0.1:8000/notify',graceSeconds:0},hosts:[{name:'phone-a',adb:{serial:'X'},...(required?{required}:{})}]},{run:async()=>({stdout:noSshd}),fetch:async(_url,init)=>{posts.push(JSON.parse(String(init.body)));return {ok:true,status:200};},sleep:async()=>{}});
+   await monitor.refresh();await monitor.refresh();await monitor.idle();monitor.stop();
+   assert.deepEqual(posts,[],'neither a repeated alert nor a recovery');
+   const saved=JSON.parse(await fs.readFile(path.join(dir,'alert-state.json'),'utf8'));
+   assert.deepEqual(saved['phone-a'].active.map((a:any)=>a.title),required?[]:['sshd']);
+  }finally{await fs.rm(dir,{recursive:true,force:true});}
+ }
+});
 test('a detached adb device shows offline and never raises an offline alert',async()=>{
  let clock=Date.parse('2026-09-29T12:00:00Z');const posts:unknown[]=[];
  const monitor=createMonitor({hosts:[{name:'phone-a',adb:{serial:'MISSING000'}}],alerts:{webhookUrl:'http://127.0.0.1:8000/notify',offlineAfterSeconds:1}},{now:()=>clock,run:async()=>{throw Object.assign(Error("adb: device 'MISSING000' not found"),{code:1});},fetch:async(url,init)=>{posts.push([url,init]);return {ok:true,status:200};},sleep:async()=>{}});

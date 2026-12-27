@@ -57,6 +57,12 @@ test('a missing Termux sshd is a required service error; a stopped Tailscale app
  const noTailscale=snap(fixture.replace('u0_a321      com.tailscale.ipn\n',''));
  assert.equal(noTailscale.services.find(v=>v.name==='tailscale')?.health,'inactive');assert.deepEqual(noTailscale.attention,[]);
 });
+test('a waived sshd raises no attention and stays visible as waived, whether or not it runs',()=>{
+ const waived=(text:string)=>androidSnapshot('phone-a',text,at,['sshd']),down=waived(fixture.replace('u0_a328      sshd\n',''));
+ const sshd=(s:typeof down)=>projectSnapshot(JSON.parse(JSON.stringify(s))).services.filter(v=>v.name==='sshd').map(v=>[v.health,v.active,v.required,v.waived]);
+ assert.deepEqual(down.attention,[]);assert.deepEqual(sshd(down),[['inactive','inactive',false,true]]);
+ assert.deepEqual(sshd(waived(fixture)),[['ok','active',false,true]]);
+});
 test('an unreadable section is a collection issue; truncated output is rejected as a whole',()=>{
  const broken=snap(fixture.replace(/@@thermal\n[\s\S]*?@@meminfo/,'@@thermal\nCan\'t find service: thermalservice\n@@meminfo'));
  assert.deepEqual(broken.collectionIssues,['thermal unavailable']);assert.equal(broken.android?.thermal,undefined);

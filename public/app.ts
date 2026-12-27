@@ -4,7 +4,7 @@ import {translate,loadLanguage,saveLanguage,timeLocale,htmlLang} from './i18n.js
 import type {Key,Language} from './i18n.js';
 // Types for the read-only JSON API this page renders; the server's projection keeps only these fields.
 interface Attention{severity:string;kind:string;title:string;detail?:string}
-interface Service{name:string;scope:string;health:string;manager?:string;description?:string;installed?:string;active?:string;sub?:string;type?:string;result?:string;required?:boolean}
+interface Service{name:string;scope:string;health:string;manager?:string;description?:string;installed?:string;active?:string;sub?:string;type?:string;result?:string;required?:boolean;waived?:boolean}
 interface Container{name:string;image?:string;state?:string;status?:string;health?:string}
 interface Disk{source:string;type:string;total:number;used:number;available:number;percent:number;mount:string}
 interface AgentSession{agent:string;status:string;phase:string;title?:string;repoName?:string;label?:string;role?:string;createdAt?:string;updatedAt?:string;lastActivityAt?:string;phaseChangedAt?:string;account?:string;selectedAccount?:string;accountState?:string;unreadMessageCount?:number;mode?:string;coordinationMode?:string;resumable?:boolean;lineageDepth?:number}
@@ -17,7 +17,7 @@ interface Reachability{lastSeen:string|null;nextCheck:string;checks:number}
 interface HostView{name:string;reachability?:Reachability;status:string;stale:boolean;beszel?:BeszelView;importantServices?:string[];logUnits?:{name:string;scope:string}[];snapshot:Snapshot|null;lastSuccess:string|null}
 interface Fleet{serverTime:string;refreshSeconds:number;defaultOrder?:string[];hosts:HostView[]}
 interface HostEvent{at:string;host:string;type:string;kind:string;title:string;severity:string;detail?:string}
-interface Row{name:string;scope?:string;description?:string;health:string;source:string;details?:string;required?:boolean;active?:string;state?:string}
+interface Row{name:string;scope?:string;description?:string;health:string;source:string;details?:string;required?:boolean;waived?:boolean;active?:string;state?:string}
 let events:HostEvent[]=[],fleet:Fleet|undefined,selected:string|undefined=location.hash.slice(1),fetching=false,logRequest=0,dragging=false,openedLog:{host:string;unit:string}|undefined,preferredTab='agents',draggedTab:string|undefined,fleetFilter='all';
 const $=(id:string)=>document.getElementById(id) as HTMLElement;
 const input=(id:string)=>$(id) as HTMLInputElement;
@@ -125,7 +125,7 @@ function renderSessions(host:HostView){
   row.append(details);panel.append(row);
  }
 }
-function important(s:Row,markers:string[]=[]){return s.required||markers.some(m=>s.name.includes(m))||s.health==='error';}
+function important(s:Row,markers:string[]=[]){return s.required||s.waived||markers.some(m=>s.name.includes(m))||s.health==='error';}
 function closeLog(){logRequest++;openedLog=undefined;$('log-panel').hidden=true;$('log-body').textContent='';}
 async function openLog(host:string,unit:string){
  const request=++logRequest;openedLog={host,unit};$('log-panel').hidden=false;$('log-title').textContent=unit;
@@ -150,7 +150,7 @@ function rows(){if(!fleet)return;const host=fleet.hosts.find(h=>h.name===selecte
    const button=el('button',t('log.view'),'log-link');button.setAttribute('type','button');button.setAttribute('aria-label',t('log.viewLabel',{name:u.name}));
    button.addEventListener('click',()=>void openLog(host.name,u.name));name.append(button);
   }
-  const state=el('td');state.append(pill(healthLabel(u.health),u.health));if(u.health==='unknown'&&u.state==='running')state.append(el('small',t('services.runningNoHealth')));tr.append(name,state,el('td',u.source),el('td',u.details));tbody.append(tr);}$('empty').hidden=list.length>0;$('service-count').textContent=t('services.count',{services:s.services.length,containers:s.containers?.length??0,shown:list.length});
+  const state=el('td');state.append(pill(healthLabel(u.health),u.health));if(u.health==='unknown'&&u.state==='running')state.append(el('small',t('services.runningNoHealth')));if(u.waived)state.append(el('small',t('services.waived')));tr.append(name,state,el('td',u.source),el('td',u.details));tbody.append(tr);}$('empty').hidden=list.length>0;$('service-count').textContent=t('services.count',{services:s.services.length,containers:s.containers?.length??0,shown:list.length});
 }
 // The default order comes from the server; a viewer's order is saved in this browser only. Storage can be unavailable.
 const hostOrder=(defaults:string[])=>loadOrder(storage(),defaults);

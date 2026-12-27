@@ -19,6 +19,10 @@ export const ADB_SCRIPT=[
 export const adbSerial=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(v);
 export const adbBinary=(v:unknown):v is string=>v==='adb'||typeof v==='string'&&/^\/[A-Za-z0-9_./-]{1,255}$/.test(v);
 
+/** Processes every Android host must run unless its server entry waives them with `required: {ignore: [...]}`. */
+export const ANDROID_REQUIRED=['sshd'];
+export const requiredWaiver=(v:unknown):v is {ignore:string[]}=>{const ignore=(v as {ignore?:unknown}|null)?.ignore;return Array.isArray(ignore)&&Object.keys(v as object).length===1&&ignore.every(name=>ANDROID_REQUIRED.includes(name));};
+
 export const BATTERY_HOT_CELSIUS=45;
 export const DATA_WARNING_PERCENT=90;
 export const DATA_ERROR_PERCENT=95;
@@ -73,16 +77,16 @@ export function parseHardware(text:string):Snapshot['hardware'] {
  return {cpuCount:cpus,load,uptime:up,kernel};
 }
 // sshd must belong to the Termux app's user; any other sshd is not the one agents reach.
-function services(text:string):Service[] {
+function services(text:string,waived:string[]):Service[] {
  const rows=text.trim().split('\n').map(l=>l.trim().split(/\s+/)).filter(r=>r.length===2);
  const termux=rows.find(([,name])=>name==='com.termux')?.[0];
  const sshd=!!termux&&rows.some(([user,name])=>name==='sshd'&&user===termux),tailscale=rows.some(([,name])=>name==='com.tailscale.ipn');
- const row=(name:string,manager:string,description:string,running:boolean,required:boolean):Service=>({name,scope:'user',manager,description,installed:manager,active:running?'active':'inactive',sub:running?'running':'not running',type:'',result:'',required,health:running?'ok':required?'error':'inactive'});
- return [row('sshd','termux','Termux sshd',sshd,true),row('tailscale','android','Tailscale app',tailscale,false)];
+ const row=(name:string,manager:string,description:string,running:boolean,required=ANDROID_REQUIRED.includes(name)&&!waived.includes(name)):Service=>({name,scope:'user',manager,description,installed:manager,active:running?'active':'inactive',sub:running?'running':'not running',type:'',result:'',required,...(waived.includes(name)?{waived:true}:{}),health:running?'ok':required?'error':'inactive'});
+ return [row('sshd','termux','Termux sshd',sshd),row('tailscale','android','Tailscale app',tailscale)];
 }
 const text=(v:string|undefined,re:RegExp)=>{const s=v?.trim();return s&&re.test(s)?s:undefined;};
 
-/** Attention for an Android device: collection issues, the required sshd, and the device rules of decision 0003. */
+/** Attention for an Android device: collection issues, the sshd unless it is waived, and the device rules of decision 0003. */
 export function androidAttention(s:AttentionInput&{android?:AndroidInfo;disks?:Pick<Disk,'mount'|'percent'>[]}):Attention[] {
  const events=attentionFor({collectionIssues:s.collectionIssues,services:s.services});
  const battery=s.android?.battery;
@@ -93,7 +97,7 @@ export function androidAttention(s:AttentionInput&{android?:AndroidInfo;disks?:P
  if(s.android?.protection===false&&battery&&battery.power!=='none')events.push({severity:'warning',kind:'device',title:'Battery protection off',detail:`on ${battery.power} power`});
  return events;
 }
-export function androidSnapshot(name:string,output:string,at:number):Snapshot {
+export function androidSnapshot(name:string,output:string,at:number,waived:string[]=[]):Snapshot {
  const sections=adbSections(output),issues:string[]=[],android:AndroidInfo={};
  const part=<T>(label:string,parse:()=>T):T|undefined=>{try{return parse();}catch{issues.push(label+' unavailable');return undefined;}};
  const hardware=parseHardware(sections.uptime??'');
@@ -104,7 +108,7 @@ export function androidSnapshot(name:string,output:string,at:number):Snapshot {
  for(const k of Object.keys(android) as (keyof AndroidInfo)[])if(android[k]===undefined)delete android[k];
  const memory=part('memory',()=>parseMeminfo(sections.meminfo??'')),data=part('storage',()=>parseDataDisk(sections.df??''));
  const snapshot:Snapshot={schemaVersion:1,host:name,platform:'android',resources:'collected',collectedAt:new Date(at).toISOString(),hardware,...(memory?{memory}:{}),disks:data?[data]:[],
-  services:services(sections.ps??''),failedUnits:[],containers:[],journalErrors:[],collectionIssues:issues,probes:[],android,attention:[]};
+  services:services(sections.ps??'',waived),failedUnits:[],containers:[],journalErrors:[],collectionIssues:issues,probes:[],android,attention:[]};
  snapshot.attention=androidAttention(snapshot);
  return snapshot;
 }
