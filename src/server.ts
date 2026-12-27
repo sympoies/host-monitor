@@ -2,7 +2,7 @@ import {ROUTER_COMMAND,routerSnapshot,createAdGuardReleaseCheck} from './router.
 import type {ReleaseFetch} from './router.ts';
 import {projectSnapshot} from './schema.ts';
 import {AGENTLESS_SCRIPT,agentlessSnapshot} from './agentless.ts';
-import {ADB_SCRIPT,adbSerial,adbBinary,androidSnapshot} from './android.ts';
+import {ADB_SCRIPT,adbSerial,adbBinary,androidSnapshot,requiredWaiver} from './android.ts';
 import {createTracker,createNotifier,createHistory,webhookUrl,parseQuietHours,inQuietHours,DEFAULT_ALERT_KINDS,DEFAULT_GRACE_MS,DEFAULT_RESTART_LOOP} from './alerts.ts';
 import type {AlertEvent,NotifierOptions,QuietHours,TrackerState} from './alerts.ts';
 import {createBeszelHub,hubUrl,hubSystemName} from './beszel.ts';
@@ -18,12 +18,13 @@ export type Runner=(file:string,args:string[],options:{timeout:number;maxBuffer:
 // A host is collected locally (node/collector/config), over SSH (ssh plus remote paths), or, for an Android device on the
 // server's USB, over adb ({serial, bin?}); an adb host runs nothing on the device (fleet-infra decision 0003).
 interface LogUnit{name:string;scope:'user'|'system'}
-export interface HostEntry{name:string;ssh?:string;node?:string;collector?:string;config?:string;adb?:unknown;importantServices?:unknown;logUnits?:unknown;beszelName?:unknown;bestEffort?:unknown;backoffSeconds?:unknown;agentless?:unknown;router?:unknown;updateNotices?:unknown;sshConfig?:unknown;refreshSeconds?:unknown;timeoutSeconds?:unknown;offlineAfterSeconds?:unknown}
+export interface HostEntry{name:string;ssh?:string;node?:string;collector?:string;config?:string;adb?:unknown;required?:unknown;importantServices?:unknown;logUnits?:unknown;beszelName?:unknown;bestEffort?:unknown;backoffSeconds?:unknown;agentless?:unknown;router?:unknown;updateNotices?:unknown;sshConfig?:unknown;refreshSeconds?:unknown;timeoutSeconds?:unknown;offlineAfterSeconds?:unknown}
 export interface ServerConfig{hosts:HostEntry[];backoffSeconds?:unknown;hostOrder?:unknown;beszel?:unknown;port?:number;refreshSeconds?:number;importantServices?:unknown;stateDir?:unknown;historyMaxBytes?:number;alerts?:unknown;heartbeat?:unknown}
 interface Host extends HostEntry{bestEffort:boolean;backoffMs:number[];importantServices:string[];logUnits:LogUnit[];refreshSeconds:number;timeoutSeconds:number;offlineAfterMs?:number}
 // Retained metrics carry their hub freshness separately from collector health.
 interface BeszelState extends Partial<HubResources>{status:'ok'|'stale'|'unavailable';lastSuccess:string|null;recordedAt:string|null;disks:Disk[]}
 const BESZEL_STALE_MS=10*60*1000;
+const waivedProcesses=(h:HostEntry|undefined):string[]=>requiredWaiver(h?.required)?h.required.ignore:[];
 interface HostState{name:string;importantServices:string[];logUnits:LogUnit[];refreshSeconds:number;status:string;snapshot:Snapshot|null;lastAttempt:string|null;lastSuccess:string|null;error?:string;reachability?:{lastSeen:string|null;nextCheck:string;checks:number}}
 // Units that are activating or deactivating right now, under both attention kinds a failed unit can be raised as.
 function transitioning(snapshot:Snapshot):{kind:string;title:string}[] {
@@ -125,6 +126,8 @@ export function createMonitor(config:ServerConfig,{run=exec,now=()=>Date.now(),f
  if(config.hosts.some(h=>h.router!==undefined&&(typeof h.router!=='boolean'||h.router&&(h.ssh===undefined||!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(h.ssh)||typeof h.sshConfig!=='string'||!path.isAbsolute(h.sshConfig)||h.adb!==undefined||h.node!==undefined||h.collector!==undefined||h.config!==undefined||h.logUnits!==undefined||h.agentless===true||h.bestEffort===true))))throw new Error('invalid-hosts');
  // Only a router has update-available notices; they stay information unless opted into attention.
  if(config.hosts.some(h=>h.updateNotices!==undefined&&(h.router!==true||h.updateNotices!=='info'&&h.updateNotices!=='attention')))throw new Error('invalid-hosts');
+ // Only an adb host has built-in required processes; every other host lists its own in its collector configuration.
+ if(config.hosts.some(h=>h.required!==undefined&&(h.adb===undefined||!requiredWaiver(h.required))))throw new Error('invalid-hosts');
  // Best-effort backoff applies to hosts reached over ssh with a collector, not to adb devices.
  if(config.hosts.some(h=>h.bestEffort!==undefined&&(typeof h.bestEffort!=='boolean'||h.bestEffort&&(h.ssh===undefined||h.adb!==undefined||!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(h.ssh)))))throw new Error('invalid-hosts');
  if(hosts.some(h=>h.beszelName!==undefined&&!hubSystemName(h.beszelName)))throw new Error('invalid-hosts');
@@ -148,9 +151,11 @@ export function createMonitor(config:ServerConfig,{run=exec,now=()=>Date.now(),f
  const trackerOptions={initialAlert:(host:string,a:Attention)=>hosts.some(h=>h.name===host&&h.router===true)&&a.severity==='error'&&criticalAdGuard.has(a.title),offlineAfterMs:alerts?.offlineAfterMs??300000,...(alerts?{graceMs:alerts.graceMs,restartLoop:alerts.restartLoop}:{})};
  let tracker=createTracker(trackerOptions),savedState='',saving=Promise.resolve(),activeLogReads=0;
  // Saved attention state keeps a restart from re-announcing items that were already notified.
- // A router whose update notices are information no longer tracks them, so notices it alerted earlier retire without a recovery.
- const quietUpdates=(saved:TrackerState):TrackerState=>Object.fromEntries(Object.entries(saved).map(([name,s])=>[name,hosts.some(h=>h.name===name&&h.router===true&&h.updateNotices!=='attention')&&Array.isArray(s?.active)?{...s,active:s.active.filter(a=>a?.severity!=='notice')}:s]));
- const ready=(async()=>{try{await history.load();if(stateFile){const saved:unknown=JSON.parse(await fs.readFile(stateFile,'utf8').catch(()=>'{}'));tracker=createTracker({...trackerOptions,state:saved&&typeof saved==='object'?quietUpdates(saved as TrackerState):{}});}}catch{log('host-monitor: state unavailable; starting without history');}})();
+ // Items the configuration no longer tracks (a router's informational update notices, waived processes) retire without a
+ // recovery, because nothing recovered.
+ const untracked=(h:Host|undefined,a:Attention)=>h?.router===true&&h.updateNotices!=='attention'&&a?.severity==='notice'||a?.kind==='service'&&waivedProcesses(h).includes(a.title);
+ const retireUntracked=(saved:TrackerState):TrackerState=>Object.fromEntries(Object.entries(saved).map(([name,s])=>{const h=hosts.find(h=>h.name===name);return [name,Array.isArray(s?.active)?{...s,active:s.active.filter(a=>!untracked(h,a))}:s];}));
+ const ready=(async()=>{try{await history.load();if(stateFile){const saved:unknown=JSON.parse(await fs.readFile(stateFile,'utf8').catch(()=>'{}'));tracker=createTracker({...trackerOptions,state:saved&&typeof saved==='object'?retireUntracked(saved as TrackerState):{}});}}catch{log('host-monitor: state unavailable; starting without history');}})();
  function record(events:AlertEvent[]) {
   for(const e of events)history.add(e);if(events.length)notifier?.submit(events,now());
   // A baseline item can clear without an event, so the state is saved whenever it changes.
@@ -175,7 +180,7 @@ export function createMonitor(config:ServerConfig,{run=exec,now=()=>Date.now(),f
     remote&&(!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(h.ssh!)||typeof adb.bin!=='string'||!adb.bin.startsWith('/')))throw new Error('invalid-adb-command');
    const bin=(adb.bin as string|undefined)??'adb';
    const output=remote?await execute(h,'ssh',['-T','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=5',h.ssh!,bin,'-s',adb.serial,'shell',"'"+ADB_SCRIPT.replaceAll("'","'\\''")+"'"]):await execute(h,bin,['-s',adb.serial,'shell',ADB_SCRIPT]);
-   snapshot=projectSnapshot(androidSnapshot(h.name,output,now()));
+   snapshot=projectSnapshot(androidSnapshot(h.name,output,now(),waivedProcesses(h)));
   }else if(h.router===true){
    snapshot=routerSnapshot(h.name,await execute(h,'ssh',['-F',h.sshConfig as string,'-T','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=5',h.ssh!,ROUTER_COMMAND]),now(),await adguardRelease.read(),h.updateNotices==='attention'?'attention':'info');
   }else if(h.agentless===true){
