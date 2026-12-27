@@ -32,3 +32,15 @@ test('a raised journal card marks only the row of its own scope as attention',()
  assert.deepEqual(root('checks').children.map(row=>row.children[0].className),['pill warning','pill idle']);
  assert.equal(root('checks-filters').children.length,3,'all, attention and information');
 });
+
+test('the default services view keeps a waived process visible and says it is not required on this host',()=>{
+ const roots=new Map<string,Element>(),root=(id:string)=>{if(!roots.has(id))roots.set(id,Object.assign(new Element(),{value:id==='filter'?'important':''}));return roots.get(id)!;};
+ const document={getElementById:root,createElement:()=>new Element(),createTextNode:(text:string)=>new Element(text),querySelectorAll:()=>[],documentElement:{},title:'',body:{dataset:{}}};
+ const context=vm.createContext({document,navigator:{languages:['en']},translate,loadLanguage,saveLanguage,timeLocale,htmlLang,location:{hash:''},localStorage:{getItem:()=>null},loadTabState:()=>({selected:'agents',order:[]}),DEFAULT_TAB_ORDER:[],fetch:()=>new Promise(()=>{}),addEventListener:()=>{},setInterval:()=>{},Map,Date});
+ vm.runInContext(stripTypeScriptTypes(fs.readFileSync(new URL('../public/app.ts',import.meta.url),'utf8')).replace(/^import .*$/gm,''),context,{filename:'dashboard.js'});
+ const service=(name:string,extra:object)=>({name,scope:'user',manager:'termux',health:'inactive',active:'inactive',...extra});
+ context.fixture={hosts:[{name:'phone-a',status:'online',stale:false,snapshot:{platform:'android',attention:[],services:[service('sshd',{required:false,waived:true}),service('other',{required:false})]}}]};
+ vm.runInContext("fleet=fixture;selected='phone-a';rows()",context);
+ const shown=root('services').children;assert.deepEqual(shown.map(row=>row.children[0].textContent),['sshd']);
+ assert.ok(shown[0].text.includes('Not required on this host'));
+});

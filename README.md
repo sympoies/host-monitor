@@ -18,7 +18,17 @@ A unit that logs errors by design should not hold a host in "needs attention". I
 {"journal":{"threshold":5,"windowMinutes":60,"benign":[{"unit":"networkd-dispatcher.service","messageGlob":"Interface veth* not found"},{"unit":"ssh.service","messageGlob":"*no more sessions*"}]}}
 ```
 
-Matched and below-threshold counts stay visible as information. Router update-available notices are also information unless the router's server entry sets `"updateNotices": "attention"`. See [DEVELOPMENT.md](DEVELOPMENT.md#host-configuration-and-collectors) for the defaults.
+Matching errors are not reported as attention or alerts; matched and below-threshold counts stay visible as information. Router update-available notices are also information unless the router's server entry sets `"updateNotices": "attention"`. See [DEVELOPMENT.md](DEVELOPMENT.md#host-configuration-and-collectors) for the defaults.
+
+## Processes a device does not need
+
+An Android device must run the Termux `sshd` by default. If nothing reaches the device over SSH, waive it in the device's server entry:
+
+```json
+{"name":"phone-a","adb":{"serial":"EXAMPLE123"},"required":{"ignore":["sshd"]}}
+```
+
+The dashboard then shows the process as not required on this host instead of an error. See [DEVELOPMENT.md](DEVELOPMENT.md#android-devices).
 
 ## Scheduled maintenance
 
