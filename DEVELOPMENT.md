@@ -20,7 +20,7 @@ Run browser acceptance against a running server with `node scripts/accept-browse
 
 ### Host configuration and collectors
 
-A host configuration has `name` (the server host name, without dots), optional `identity`, `required` (`system` and `user` lists), `probes`, `docker`, `requiredContainers`, and `nvidia`. The collector refuses to run unless the machine hostname matches `identity`, or `name` when `identity` is absent; both sides are compared case-insensitively after removing a `.local` suffix, so a Mac that reports `MacBook.local` uses `"identity": "MacBook"`.
+A host configuration has `name` (the server host name, without dots), optional `identity`, `required` (`system` and `user` lists), `probes`, `docker`, `requiredContainers`, and `nvidia`. The collector refuses to run unless the machine hostname matches `identity`, or `name` when `identity` is absent; both sides are compared case-insensitively after removing a `.local` suffix, so a Mac that reports `MacBook.local` uses `"identity": "MacBook"`. Installers check this before they switch releases; see [installer preflight, refusals, and rollback](#installer-preflight-refusals-and-rollback).
 
 A host configuration may set `journal` to keep known-noisy units out of attention:
 
@@ -323,6 +323,34 @@ bash install-release.sh "$(command -v node)" "host-monitor-$version-$artifact" "
 ```
 
 `install-release.sh` verifies the artifact again, installs it to `<prefix>/.local/share/host-monitor/releases/<artifact-id>`, and prints that path; it is idempotent and refuses a drifted installed copy. The infrastructure repository then points its `current` link and service at that path and keeps the previous release for rollback.
+
+### Installer preflight, refusals, and rollback
+
+The collector is its own preflight: `install-release.sh` does not touch `current`, so an installer can run the new release from the printed path, on the target host, with the host configuration it is about to install:
+
+```sh
+node <printed-path>/src/collector.ts --config <new-host-config.json>
+```
+
+The run succeeded only if it exits 0 and prints one JSON snapshot with `schemaVersion` 1 and `host` equal to the configured `name`. Entries in `collectionIssues` mean that a part was unavailable; they are not a refusal. Switch `current` and the host configuration only after this run succeeds. Do not compare hostnames in the installer: the matching rule belongs to the collector.
+
+A refusal exits 1, prints nothing on stdout, and prints one JSON line on stderr:
+
+```json
+{"code":"collection-failed","reason":"host-identity-mismatch"}
+```
+
+| `reason` | Meaning |
+| --- | --- |
+| `host-identity-mismatch` | The hostname does not match `identity`, or `name` without one. The infrastructure owner corrects the declaration; do not weaken the check or rename the host to pass it. |
+| `invalid-journal-config` | The `journal` value is invalid. |
+| `configuration-or-runtime-unavailable` | Any other failure, such as an invalid `jobs` value. |
+
+Capture stderr and report the `reason` when stderr is a line of this form with a `reason` from the table. Otherwise report only the exit code and that the failure was unstructured. Never print or store raw stderr: a missing or malformed configuration file fails before the structured handler, and Node then prints local paths and can quote the configuration text.
+
+Before an upgrade, also run the installed release through `current` and record whether it succeeded. Without that baseline, a later failure cannot be attributed to the upgrade.
+
+Restoring the `current` link is not recovery. After a rollback, run the restored release through `current` with the restored host configuration and apply the same success test. If it fails, report that the link was restored but collection was not, with the `reason`. An identity mismatch usually survives a rollback, because every release that has the check refuses the same declaration.
 
 ### Read-only Merlin router probe
 

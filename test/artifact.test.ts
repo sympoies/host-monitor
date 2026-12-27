@@ -3,7 +3,7 @@ const exec=promisify(execFile),root=path.resolve(import.meta.dirname,'..');
 test('collector CLI executes through the installed current-release symlink',async()=>{
  const tmp=await fs.mkdtemp(path.join(os.tmpdir(),'host-monitor-entry-'));
  try{await fs.symlink(root,tmp+'/current');await fs.writeFile(tmp+'/host.json',JSON.stringify({name:'intentional-identity-mismatch'}));
- await assert.rejects(exec(process.execPath,[tmp+'/current/src/collector.ts','--config',tmp+'/host.json']),(error:any)=>error.code===1&&error.stderr.includes('host-identity-mismatch'));
+ await assert.rejects(exec(process.execPath,[tmp+'/current/src/collector.ts','--config',tmp+'/host.json']),(error:any)=>{assert.equal(error.code,1);assert.equal(error.stdout,'');assert.deepEqual(JSON.parse(error.stderr),{code:'collection-failed',reason:'host-identity-mismatch'});return true;});
  }finally{await fs.rm(tmp,{recursive:true,force:true});}
 });
 test('collector CLI reports an invalid journal configuration by its fixed reason',async()=>{
