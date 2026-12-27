@@ -183,8 +183,15 @@ try{
  await page.locator('#service-filters').getByRole('tab',{name:/需要關注/}).click();assert.equal(await page.locator('#services tr').count(),1);
  await page.locator('#service-filters').getByRole('tab',{name:/全部/}).click();assert.equal(await page.locator('#services tr').count(),3);
  await page.getByRole('tab',{name:'功能檢查與最近錯誤'}).click();
- await page.locator('#checks-filters').getByRole('tab',{name:/需要關注/}).click();assert.equal(await page.locator('#checks .check').count(),2);
- await page.locator('#checks-filters').getByRole('tab',{name:/全部/}).click();assert.equal(await page.locator('#checks .check').count(),3);
+ // The fixture's journal count has no raised journal card, so its row is information, not attention.
+ const checkCategories=[{filter:/通過/,name:'Ready'},{filter:/需要關注/,name:'Search'},{filter:/資訊/,name:'worker.service'}];
+ const shownChecks=async(filter:RegExp)=>{
+  await page.locator('#checks-filters').getByRole('tab',{name:filter}).click();
+  const names:string[]=await page.locator('#checks .check').evaluateAll((nodes:any[])=>nodes.map(node=>node.firstChild.textContent));
+  return checkCategories.map(check=>check.name).filter(name=>names.includes(name));
+ };
+ for(const {filter,name} of checkCategories)assert.deepEqual(await shownChecks(filter),[name],`checks filter ${filter} should show only its own category`);
+ assert.deepEqual(await shownChecks(/全部/),checkCategories.map(check=>check.name),'the All filter should show every check');
  await page.getByRole('tab',{name:'磁碟容量'}).click();
  await page.locator('#disk-filters').getByRole('tab',{name:/警告/}).click();assert.equal(await page.locator('#disks .disk').count(),1);
  await page.locator('#disk-filters').getByRole('tab',{name:/全部/}).click();assert.equal(await page.locator('#disks .disk').count(),2);
