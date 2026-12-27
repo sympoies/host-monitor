@@ -73,7 +73,7 @@ test('a system the hub does not know and missing credentials are unavailable, no
  const h=hub(),monitor=createMonitor({hosts:[mac],beszel},{now:()=>at,env:{},fetch:h.fetchImpl as any,run:async()=>({stdout:JSON.stringify(snapshot('external'))})});
  await monitor.refresh();assert.equal(h.calls.length,0);
 });
-// An agentless host has no agent to register, so only a system the hub does not know means "not configured"; a failed read stays unavailable.
+// An agentless host has no agent to register, so a system the hub does not know means "not configured" unless a beszelName or an earlier reading says it was registered.
 const agentless={hosts:[{name:'mac-a',ssh:'mac-a',agentless:true}]};
 const agentlessRun=async()=>({stdout:['host-monitor-agentless-v1','{ sec = 1759000000, usec = 0 } Sat Sep 27 00:00:00 2025','10','Example CPU','25.0.0','host-monitor-agentless-end',''].join('\n')});
 test('an agentless host without a hub registration has no Beszel state',async()=>{
@@ -86,6 +86,18 @@ test('an agentless host whose hub read fails is unavailable',async()=>{
  const h=hub();await running(h,'external',async(m,fleet)=>{
   await m.refresh();assert.equal((await fleet()).hosts[0].beszel.status,'ok');
   h.down=true;await m.refresh();const host=(await fleet()).hosts[0];assert.equal(host.status,'online');assert.equal(host.beszel.status,'unavailable');assert.equal(host.beszel.lastSuccess,collectedAt);
+ },agentless,agentlessRun);
+});
+test('an agentless host whose configured beszelName is unknown to the hub is unavailable',async()=>{
+ await running(hub(),'external',async(m,fleet)=>{await m.refresh();assert.equal((await fleet()).hosts[0].beszel?.status,'unavailable');},{hosts:[{...agentless.hosts[0],beszelName:'Hub Name'}]},agentlessRun);
+});
+test('an agentless host that was read before stays unavailable when the hub stops listing it',async()=>{
+ // PocketBase serves an expired token as a guest: HTTP 200 with empty lists, not 401.
+ const h=hub(),inner=h.fetchImpl;let guest=false;
+ h.fetchImpl=async(url,init)=>guest?new Response(JSON.stringify({items:[]}),{status:200}):inner(url,init);
+ await running(h,'external',async(m,fleet)=>{
+  await m.refresh();guest=true;
+  for(let i=0;i<2;i++){await m.refresh();const b=(await fleet()).hosts[0].beszel;assert.equal(b?.status,'unavailable');assert.equal(b.lastSuccess,collectedAt);assert.equal(b.disks.length,5);}
  },agentless,agentlessRun);
 });
 test('a hub record older than the staleness limit is reported stale', async()=>{
