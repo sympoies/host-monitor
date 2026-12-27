@@ -1,7 +1,7 @@
 // Attention transitions, their bounded history, and delivery to the fleet's notification relay.
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import {isJobScope,type Attention} from './model.ts';
+import {isHistoryOnly,type Attention} from './model.ts';
 
 export type EventType='attention'|'recovered'|'offline'|'online';
 export interface AlertEvent{at:string;host:string;type:EventType;kind:string;title:string;severity:string;detail?:string}
@@ -139,9 +139,10 @@ export interface NotifierOptions{url:unknown;authEnv?:string;env?:Record<string,
 // retries, so collection never waits for it. During quiet hours alerts are held and sent as one summary afterwards.
 export function createNotifier({url,authEnv,env=process.env,kinds=DEFAULT_ALERT_KINDS,quietHours,fetchImpl=fetch,sleep=ms=>new Promise(r=>setTimeout(r,ms)),retries=3,backoffMs=[2000,10000,30000],timeoutMs=5000,maxQueue=100,log=()=>{}}:NotifierOptions) {
  const target=webhookUrl(url),quiet=parseQuietHours(quietHours),queue:Message[]=[],deferred=new Map<string,AlertEvent>(),stats={sent:0,failed:0,dropped:0};let running:Promise<void>|null=null;
- // systemd-run user scopes represent individual jobs, not host service health.
- // Keep their transitions in history; independent resource monitoring owns host memory pressure.
- const alertable=(e:AlertEvent)=>!(e.kind==='unit'&&(e.detail==='user'||e.detail?.startsWith('user · '))&&isJobScope('user',e.title))&&(e.type==='offline'||e.type==='online'||kinds.includes(e.kind));
+ // Transitions of history-only units are never sent; independent resource monitoring owns host memory pressure.
+ // Their detail starts with the scope and result, see historyOnlyUnits.
+ const historyOnly=(e:AlertEvent)=>{const [scope='',result]=e.detail?.split(' · ')??[];return e.kind==='unit'&&isHistoryOnly({scope,name:e.title,result});};
+ const alertable=(e:AlertEvent)=>!historyOnly(e)&&(e.type==='offline'||e.type==='online'||kinds.includes(e.kind));
  const clip=(s:string)=>s.length>3500?s.slice(0,3499)+'…':s;
  function format(e:AlertEvent):Message {
   const title=`${MESSAGE_PREFIX} ${e.host}: `;

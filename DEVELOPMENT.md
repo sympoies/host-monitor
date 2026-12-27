@@ -267,7 +267,8 @@ Alert ownership follows fleet-infra decision 0002:
 
 - Beszel alerts on resource thresholds (CPU, memory, disk, temperature, GPU) and on agent host-down. Its failed-systemd alert stays disabled.
 - host-monitor alerts on service health: required units and launchd jobs, containers, and probes.
-- Failed transient `systemd-run` user job scopes (`run-u<digits>.scope`) remain in event history but do not notify as host incidents. Their recovery is likewise history-only; resource monitoring independently alerts on host memory pressure.
+- Failed transient `systemd-run` user job scopes (`run-u<digits>.scope` and `run-p<digits>-i<digits>.scope`) are recorded in the event history, but they raise no attention and send no alert. Their recovery is likewise history-only; resource monitoring independently alerts on host memory pressure.
+- The same applies to a user app scope (`app-<name>-<digits>.scope`) whose result is `resources`. A desktop starts each app in such a scope, and this result means that the app's process was gone before systemd could move it there, so the scope never started. An app scope with any other result, such as `oom-kill`, still alerts, and so does a service with the result `resources`.
 - host-monitor also alerts on Android device attention (`device`: battery temperature, battery health, `/data`, battery protection), because Beszel cannot collect Android (fleet-infra decision 0003).
 
 The host-monitor offline alert means that SSH or the collector is unreachable, which Beszel cannot see. Set `offlineAfterSeconds` to `0` to leave host-down entirely to Beszel.

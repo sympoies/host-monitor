@@ -7,7 +7,7 @@ export interface MemInfo{total:number;available:number;used:number;swapTotal:num
 export interface Disk{source:string;type:string;total:number;used:number;available:number;percent:number;mount:string}
 /** `waived` marks a normally required process that the host's configuration does not require; it is then never `required`. */
 export interface Service{name:string;scope:string;health:Health;manager?:string;description?:string;installed?:string;active?:string;sub?:string;type?:string;result?:string;exitCode?:number|null;memoryBytes?:number|null;lastExit?:string|null;lastStarted?:string|null;triggers?:string;restarts?:number|null;required?:boolean;waived?:boolean}
-export interface FailedUnit{scope:string;name:string;active?:string;sub?:string}
+export interface FailedUnit{scope:string;name:string;active?:string;sub?:string;result?:string}
 export interface Container{name:string;image:string;state:string;status:string;health:string}
 /** `benign` entries count lines matched by the host's benign-unit allowlist; they are information, never attention. */
 export interface JournalEntry{unit:string;scope:string;process?:string;count:number;lastAt:string|null;benign?:boolean}
@@ -56,8 +56,12 @@ export function parseDisks(text:string):Disk[] {
     return {source,type,total:Number(size),used:Number(used),available:Number(available),percent:Number(percent.replace('%','')),mount:mount.join(' ')};
   }).filter(d=>d.total>0 && !['tmpfs','devtmpfs','overlay','squashfs','efivarfs'].includes(d.type));
 }
-// systemd-run user scopes (run-u<id>.scope and run-p<pid>-i<id>.scope) are individual jobs, not host service health.
-export const isJobScope=(scope:string|undefined,name:string)=>scope==='user'&&/^run-(?:u\d+|p\d+-i\d+)\.scope$/.test(name);
+// Failed user scopes that say nothing about host service health; they are kept in the event history only.
+// systemd-run scopes (run-u<id>.scope and run-p<pid>-i<id>.scope) are individual jobs. A desktop app scope
+// (app-<name>-<pid>.scope) with the result `resources` never started: its process was gone before systemd could move it.
+export const isHistoryOnly=(unit:Pick<FailedUnit,'scope'|'name'|'result'>)=>unit.scope==='user'&&(/^run-(?:u\d+|p\d+-i\d+)\.scope$/.test(unit.name)||unit.result==='resources'&&/^app-.+-\d+\.scope$/.test(unit.name));
+/** History items of the failed units that attentionFor leaves out. */
+export const historyOnlyUnits=(units:FailedUnit[]):Attention[]=>units.filter(isHistoryOnly).map(u=>({severity:'error',kind:'unit',title:u.name,detail:u.scope+(u.result?' · '+u.result:'')}));
 /** Error rows journalctl returns per scope (newest first); a threshold above it could never be reached. */
 export const JOURNAL_SAMPLE=2000;
 /** Host `journal` config: `threshold` errors (default 1) within `windowMinutes` (default 60) raise attention; `benign` units never do. */
@@ -91,7 +95,7 @@ export function attentionFor(snapshot:AttentionInput,journal:Pick<JournalPolicy,
   const events:Attention[] = [];
   for (const issue of snapshot.collectionIssues ?? []) events.push({severity:'warning',kind:'collection',title:issue});
   for (const unit of snapshot.services ?? []) if (unit.health==='error') events.push({severity:'error',kind:'service',title:unit.name,detail:`${unit.scope} · ${unit.active} · ${unit.result || unit.sub}`});
-  for (const unit of snapshot.failedUnits ?? []) if (!isJobScope(unit.scope,unit.name)&&!(snapshot.services??[]).some(s=>s.scope===unit.scope&&s.name===unit.name&&s.health==='error')) events.push({severity:'error',kind:'unit',title:unit.name,detail:unit.scope});
+  for (const unit of snapshot.failedUnits ?? []) if (!isHistoryOnly(unit)&&!(snapshot.services??[]).some(s=>s.scope===unit.scope&&s.name===unit.name&&s.health==='error')) events.push({severity:'error',kind:'unit',title:unit.name,detail:unit.scope});
   for (const c of snapshot.containers??[]) if(c.health==='unhealthy'||c.state==='restarting'||c.state==='dead') events.push({severity:'error',kind:'container',title:c.name,detail:c.state==='running'?c.health:c.state});
   for (const d of snapshot.disks ?? []) if(d.percent>=85) events.push({severity:d.percent>=95?'error':'warning',kind:'disk',title:d.mount,detail:`${d.percent}% used`});
   if(snapshot.memory && snapshot.memory.available/snapshot.memory.total < .1) events.push({severity:'warning',kind:'memory',title:'Memory available below 10%'});
