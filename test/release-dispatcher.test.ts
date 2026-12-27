@@ -70,7 +70,7 @@ test('dry-run refuses a missing devlog entry, an existing tag, and an unmerged c
   const r=await f.run(['--dry-run']);assert.equal(r.code,65);assert.match(r.stderr,/is not merged into origin\/main/);
  }finally{await f.done();}
 });
-test('dry-run refuses to package without installed node_modules',async()=>{
+test('dry-run refuses to package without installed node_modules',async () => {
  const f=await fixture();
  try{
   await fs.rmdir(f.repo+'/node_modules');
@@ -78,7 +78,7 @@ test('dry-run refuses to package without installed node_modules',async()=>{
   assert.equal(r.code,65);assert.match(r.stderr,/node_modules is missing; run npm ci first/);assert.doesNotMatch(r.stdout,/^artifact:/m);
  }finally{await f.done();}
 });
-test('execute fetches the remote branch before the merged check and refuses when the fetch fails',async()=>{
+test('execute fetches the remote branch before the merged check and refuses when the fetch fails',async () => {
  const f=await fixture();
  try{
   await fs.writeFile(f.repo+'/other.txt','x');await git(f.repo,'add','-A');await git(f.repo,'commit','-m','next');await git(f.repo,'push','origin','main');
