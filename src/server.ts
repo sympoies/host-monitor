@@ -197,7 +197,11 @@ export function createMonitor(config:ServerConfig,{run=exec,now=()=>Date.now(),f
   const previous=beszel.get(h.name);
   try{const read=await hub!.read(typeof h.beszelName==='string'?h.beszelName:h.name),at=now();
    beszel.set(h.name,{...read,status:'ok',lastSuccess:new Date(at).toISOString()});}
-  catch{beszel.set(h.name,{...previous,status:'unavailable',lastSuccess:previous?.lastSuccess??null,recordedAt:previous?.recordedAt??null,disks:previous?.disks??[]});}
+  catch(error){
+   // An agentless host has no agent to register, so a system the hub does not know is not configured. A beszelName or an earlier
+   // reading says it was registered: then it is a failure, for example when an expired session gets empty lists instead of a 401.
+   if(h.agentless===true&&h.beszelName===undefined&&!previous?.lastSuccess&&(error as Error).message==='beszel-unknown-system'){beszel.delete(h.name);return;}
+   beszel.set(h.name,{...previous,status:'unavailable',lastSuccess:previous?.lastSuccess??null,recordedAt:previous?.recordedAt??null,disks:previous?.disks??[]});}
  }
 // The probe runs `true` over the same ssh alias and options as a collection, with a short timeout, so it follows the host's
 // real transport; it starts no collector and reads nothing.

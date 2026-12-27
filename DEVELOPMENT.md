@@ -154,7 +154,10 @@ Status is `ok`, `stale` when the newest record is over ten minutes old when the
 fleet is served (it ages between hub reads), or `unavailable` when the hub
 cannot be read, the system is unknown, credentials are missing, or no usable
 record exists. A failed read retains the previous metrics and times in the API
-with an unavailable status.
+with an unavailable status. The one exception is an agentless host that the hub
+does not know, that has no `beszelName`, and that has not been read since the
+server started: it has no `beszel` object, and the page says Beszel is not
+configured.
 
 Cards, pinned metrics, and disk rows display values only from an `ok` reading.
 Otherwise they show no data and a reason (unconfigured, stale, unreadable, or
