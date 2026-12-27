@@ -392,7 +392,10 @@ the directory must share the internal home or system filesystem. The existing
 native inventory checks for the label; Linux also reads only the matching
 timer's load/enabled/active fields. Missing or disabled native triggers,
 revision drift, stale/unreadable snapshots and missing last-success data cannot
-be healthy. Inactive successful oneshots remain normal.
+be healthy. Inactive successful oneshots remain normal. A status directory or
+record that does not exist yet is `unknown` with `snapshot_missing`; permission,
+I/O, path, filesystem, size and JSON failures are `unknown` with
+`snapshot_unreadable`.
 
 Snapshots expose an allowlisted `jobs` inventory: current outcome/reason,
 revisions, last success/failure, next due (unknown when absent), retry count and
