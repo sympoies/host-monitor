@@ -8,6 +8,8 @@ import {createTracker,DEFAULT_ALERT_KINDS} from '../src/alerts.ts';
 import type {JobExpectation} from '../src/jobs.ts';
 const at=Date.parse('2026-01-02T12:00:00Z'), timestamp=(delta=0)=>new Date(at+delta*1000).toISOString();
 const job:JobExpectation={id:'job-a',label:'job-a',deadlineSeconds:45,lastSuccessSlaSeconds:120,staleAfterSeconds:180,registryRevision:'a'.repeat(40),sourceRevision:'b'.repeat(40),runtimeRevision:'sha256:'+'c'.repeat(64),entrypointRevision:'sha256:'+'d'.repeat(64)};
+// For configs whose injected read never touches the disk; os.tmpdir() may be a path validateJobConfig forbids.
+const unreadStatusDir='/var/lib/job-status';
 const snapshot=(extra:Record<string,unknown>={})=>({schema_version:'host-jobs.status.v1',job_id:'job-a',host:'collector-a',registry_revision:job.registryRevision,source_revision:job.sourceRevision,runtime_revision:job.runtimeRevision,entrypoint_revision:job.entrypointRevision,started_at_utc:timestamp(-10),finished_at_utc:timestamp(-1),updated_at_utc:timestamp(),last_success_utc:timestamp(-1),duration_seconds:9,outcome:'success',reason_code:'success',retry_count:0,retry_budget:1,deadline_seconds:45,next_due_utc:timestamp(50),pending_delivery_count:0,last_failure:null,retry_day_utc:'2026-01-02',retry_day_count:0,status_age_seconds:0,recovery_confirmed:false,lease_identity:{id:'00000000-0000-0000-0000-000000000000',pid:1,process_group:2,started_at_utc:timestamp(-10)},...extra});
 test('scheduled status differentiates idle success, unknown, SLA, freshness, deadline and uncertainty',()=>{
  assert.equal(classifyJob(snapshot(),job,'collector-a',at).status,'healthy');
@@ -69,7 +71,7 @@ test('a status directory without access permission is unreadable, not missing',{
  }finally{await fs.chmod(dir,0o700);await fs.rm(dir,{recursive:true,force:true});}
 });
 test('collector timeout and disabled native trigger are unknown/unhealthy, not green',async()=>{
- const config={statusDir:os.tmpdir(),entries:[job]};
+ const config={statusDir:unreadStatusDir,entries:[job]};
  const timed=await collectJobs(config,'collector-a',{now:at,timeoutMs:20,read:async()=>new Promise(()=>{})});
  assert.equal(timed?.items[0].reasonCode,'snapshot_unreadable');
  const disabled=await collectJobs(config,'collector-a',{now:at,read:async()=>snapshot(),native:async()=> 'disabled'});
@@ -105,7 +107,7 @@ test('native adapters require the configured enabled trigger without treating id
 });
 
 test('expired reads cannot begin native work, and native work receives cancellation',async()=>{
- const config={statusDir:os.tmpdir(),entries:[job]};let nativeCalls=0;
+ const config={statusDir:unreadStatusDir,entries:[job]};let nativeCalls=0;
  await collectJobs(config,'collector-a',{now:at,timeoutMs:10,read:async()=>{await new Promise(resolve=>setTimeout(resolve,40));return snapshot();},native:async()=>{nativeCalls++;return 'ready';}});
  await new Promise(resolve=>setTimeout(resolve,60));assert.equal(nativeCalls,0);
  let cancelled=false;
