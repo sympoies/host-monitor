@@ -28,7 +28,14 @@ Node version). The release notes carry the artifact id.
 
 ## Conventions
 
-- One file per month: `docs/devlog/YYYY-MM.md`. Newest entry on top.
+- Add each entry with `DEVLOG_LAYOUT=fragments devlog new` (nils-cli 1.31.16 or
+  later). It writes one file under `docs/devlog/pending/`, so parallel pull
+  requests do not conflict. Do not edit a month file, this index, or a merged
+  pending file in a pull request. The scheduled
+  [fold job](../../.github/workflows/devlog-fold.yml) moves entries from earlier
+  days into `docs/devlog/YYYY-MM.md`, newest on top. CI refuses a month edit;
+  that check and the fold run while the repository variable
+  `AGENT_RUNTIME_DEVLOG_FRAGMENTS` is `1`.
 - English, like all repository content.
 - Keep current docs current. The devlog records the narrative; it does not
   replace updates to the owning documents.

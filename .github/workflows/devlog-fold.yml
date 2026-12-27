@@ -1,0 +1,21 @@
+name: Scheduled devlog fold
+
+# Moves devlog entries from docs/devlog/pending/ into the month files on main.
+# It runs only while the repository variable AGENT_RUNTIME_DEVLOG_FRAGMENTS is 1.
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fold:
+    permissions:
+      contents: write
+      id-token: write # the kit resolves its own pinned revision from the OIDC claim
+    uses: sympoies/agent-runtime-kit/.github/workflows/devlog-fold.yml@f4b0dcd0f73502c34455ca99a5926bb33646b99e
+    with:
+      authentication: github-token
+      log-dir: docs/devlog
