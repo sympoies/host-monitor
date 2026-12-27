@@ -31,9 +31,42 @@ test('collector reads only configured bounded regular files and never runs a job
   let nativeCalls=0;
   const result=await collectJobs({statusDir:dir,entries:[job]},'collector-a',{now:at,native:async()=>{nativeCalls++;return 'ready';}});
   assert.equal(result?.items[0].status,'healthy');assert.equal(nativeCalls,1);assert.equal((await fs.stat(file)).mtimeMs,before);
-  await fs.writeFile(file,'x'.repeat(16385));assert.equal((await collectJobs({statusDir:dir,entries:[job]},'collector-a',{now:at}))?.items[0].status,'unknown');
-  await fs.unlink(file);await fs.symlink(path.join(dir,'missing'),file);assert.equal((await collectJobs({statusDir:dir,entries:[job]},'collector-a',{now:at}))?.items[0].status,'unknown');
+  const unreadable=async(statusDir:string)=>{const item=(await collectJobs({statusDir,entries:[job]},'collector-a',{now:at}))!.items[0];assert.equal(item.status,'unknown');assert.equal(item.reasonCode,'snapshot_unreadable');};
+  await fs.writeFile(file,'x'.repeat(16385));await unreadable(dir);
+  await fs.writeFile(file,'{');await unreadable(dir);
+  await unreadable(file);
+  await fs.unlink(file);await fs.symlink(path.join(dir,'missing'),file);await unreadable(dir);
  }finally{await fs.rm(dir,{recursive:true,force:true});}
+});
+test('a job without a status directory or record yet is missing, not unreadable, and nothing is created',async()=>{
+ const dir=await fs.mkdtemp(path.join(os.homedir(),'.scheduled-status-'));
+ try{
+  await fs.writeFile(path.join(dir,'job-b.json'),JSON.stringify(snapshot({job_id:'job-b'})));
+  const entries=[job,{...job,id:'job-b',label:'job-b'}];
+  const reasons=async(statusDir:string)=>(await collectJobs({statusDir,entries},'collector-a',{now:at,native:async()=>'ready'}))!.items.map(item=>[item.id,item.status,item.reasonCode]);
+  assert.deepEqual(await reasons(dir),[['job-a','unknown','snapshot_missing'],['job-b','healthy','success']]);
+  assert.deepEqual(await reasons(path.join(dir,'absent','job-status')),[['job-a','unknown','snapshot_missing'],['job-b','unknown','snapshot_missing']]);
+  assert.deepEqual(await fs.readdir(dir),['job-b.json']);
+ }finally{await fs.rm(dir,{recursive:true,force:true});}
+});
+test('a missing status directory still obeys the protected-path and filesystem guards',async t=>{
+ const dir=await fs.mkdtemp(path.join(os.homedir(),'.scheduled-status-'));
+ try{
+  const reason=async(statusDir:string)=>(await collectJobs({statusDir,entries:[job]},'collector-a',{now:at}))!.items[0].reasonCode;
+  await fs.symlink('/',path.join(dir,'root'));
+  assert.equal(await reason(path.join(dir,'root','data','absent')),'snapshot_unreadable');
+  await t.test('external filesystem',{skip:process.platform!=='linux'&&'needs /dev/shm'},async()=>{
+   const external=await fs.mkdtemp('/dev/shm/scheduled-status-');
+   try{assert.equal(await reason(path.join(external,'absent')),'snapshot_unreadable');}finally{await fs.rm(external,{recursive:true,force:true});}
+  });
+ }finally{await fs.rm(dir,{recursive:true,force:true});}
+});
+test('a status directory without access permission is unreadable, not missing',{skip:process.getuid?.()===0&&'root bypasses permissions'},async()=>{
+ const dir=await fs.mkdtemp(path.join(os.homedir(),'.scheduled-status-'));
+ try{
+  await fs.chmod(dir,0o000);
+  for(const statusDir of [dir,path.join(dir,'absent')])assert.equal((await collectJobs({statusDir,entries:[job]},'collector-a',{now:at}))!.items[0].reasonCode,'snapshot_unreadable');
+ }finally{await fs.chmod(dir,0o700);await fs.rm(dir,{recursive:true,force:true});}
 });
 test('collector timeout and disabled native trigger are unknown/unhealthy, not green',async()=>{
  const config={statusDir:os.tmpdir(),entries:[job]};

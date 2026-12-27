@@ -58,16 +58,23 @@ export function classifyJob(value:unknown,job:JobExpectation,host:string,now=Dat
  const failure=object(row.last_failure),lastFailure=failure&&typeof failure.outcome==='string'&&outcomes.has(failure.outcome)&&failure.outcome!=='running'&&typeof failure.reason_code==='string'&&reasons.has(failure.reason_code)&&timestamp(failure.at_utc)?{outcome:failure.outcome,reasonCode:failure.reason_code,at:failure.at_utc}:null;
  return {id:job.id,label:job.label,status:reason?['revision_drift','snapshot_clock_invalid','snapshot_stale','last_success_unknown'].includes(reason)?'unknown':'unhealthy':'healthy',reasonCode:reason??row.outcome,registryRevision:row.registry_revision,sourceRevision:row.source_revision,runtimeRevision:row.runtime_revision,entrypointRevision:row.entrypoint_revision,outcome:row.outcome,startedAt:row.started_at_utc,finishedAt:row.finished_at_utc as string|null,lastSuccess:row.last_success_utc as string|null,nextDue:row.next_due_utc as string|null,ageSeconds:Math.max(0,age),durationSeconds:row.duration_seconds as number,deadlineSeconds:job.deadlineSeconds,retryCount:row.retry_count as number,retryBudget:row.retry_budget as number,pendingDeliveryCount:row.pending_delivery_count as number,lastFailure};
 }
+const absent=(error:unknown)=>(error as NodeJS.ErrnoException).code==='ENOENT';
+// Components that do not exist yet are kept, so the path guards still cover the rest of the path.
 async function internalDirectory(value:string):Promise<string>{
  let resolved=path.parse(value).root,pending=value.slice(resolved.length).split(path.sep).filter(Boolean),links=0;
- while(pending.length){const part=pending.shift()!;if(part==='..'){resolved=path.dirname(resolved);continue;}const candidate=path.join(resolved,part);if(forbidden(candidate))throw Error('invalid-status-path');const info=await fs.lstat(candidate);if(info.isSymbolicLink()){if(++links>40)throw Error('invalid-status-path');const target=path.resolve(resolved,await fs.readlink(candidate));if(forbidden(target))throw Error('invalid-status-path');resolved=path.parse(target).root;pending=[...target.slice(resolved.length).split(path.sep).filter(Boolean),...pending];}else resolved=candidate;}
+ while(pending.length){const part=pending.shift()!;if(part==='..'){resolved=path.dirname(resolved);continue;}const candidate=path.join(resolved,part);if(forbidden(candidate))throw Error('invalid-status-path');const info=await fs.lstat(candidate).catch(error=>{if(absent(error))return null;throw error;});if(info?.isSymbolicLink()){if(++links>40)throw Error('invalid-status-path');const target=path.resolve(resolved,await fs.readlink(candidate));if(forbidden(target))throw Error('invalid-status-path');resolved=path.parse(target).root;pending=[...target.slice(resolved.length).split(path.sep).filter(Boolean),...pending];}else resolved=candidate;}
  return resolved;
 }
+// Returns null when the directory or the record does not exist yet; every other failure throws.
 export async function readRecord(dir:string,id:string):Promise<unknown>{
  const real=await internalDirectory(dir);if(forbidden(real))throw Error('invalid-status-path');
- const [root,home,system]=await Promise.all([fs.stat(real),fs.stat(os.homedir()),fs.stat(path.parse(real).root)]);
+ let existing=real,root;
+ while(!root)try{root=await fs.stat(existing);}catch(error){if(!absent(error)||existing===path.dirname(existing))throw error;existing=path.dirname(existing);}
+ const [home,system]=await Promise.all([fs.stat(os.homedir()),fs.stat(path.parse(real).root)]);
  if(root.dev!==home.dev&&root.dev!==system.dev)throw Error('invalid-status-filesystem');
- const file=await fs.open(path.join(real,id+'.json'),constants.O_RDONLY|constants.O_NONBLOCK|constants.O_NOFOLLOW);
+ if(existing!==real)return null;
+ const file=await fs.open(path.join(real,id+'.json'),constants.O_RDONLY|constants.O_NONBLOCK|constants.O_NOFOLLOW).catch(error=>{if(absent(error))return null;throw error;});
+ if(!file)return null;
  try{const info=await file.stat();if(!info.isFile()||info.size>16384)throw Error('invalid-status-file');const buffer=Buffer.alloc(16385);const {bytesRead}=await file.read(buffer,0,buffer.length,0);if(bytesRead>16384)throw Error('invalid-status-size');return JSON.parse(buffer.subarray(0,bytesRead).toString('utf8'));}finally{await file.close();}
 }
 export type NativeState='ready'|'missing'|'disabled'|'unknown';
