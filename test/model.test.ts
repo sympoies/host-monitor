@@ -90,6 +90,14 @@ test('failed systemd-run job scopes of both naming forms are not host attention,
   {scope:'user',name:'web.service'},{scope:'system',name:'run-p42-i7.scope'},{scope:'system',name:'ssh.service'}]});
  assert.deepEqual(a.map(e=>`${e.detail}:${e.title}`),['user:web.service','system:run-p42-i7.scope','system:ssh.service']);
 });
+test('a user app scope that never started is not host attention; other results, scopes and services are',()=>{
+ const a=attentionFor({failedUnits:[
+  {scope:'user',name:'app-org.example.Browser-4242.scope',result:'resources'},
+  {scope:'user',name:'app-org.example.Browser-4243.scope',result:'oom-kill'},{scope:'user',name:'app-org.example.Browser-4244.scope'},
+  {scope:'user',name:'app-org.example.Browser.scope',result:'resources'},{scope:'system',name:'app-org.example.Browser-4245.scope',result:'resources'},
+  {scope:'user',name:'app-org.example.Browser-4246.service',result:'resources'}]});
+ assert.deepEqual(a.map(e=>`${e.detail}:${e.title}`),['user:app-org.example.Browser-4243.scope','user:app-org.example.Browser-4244.scope','user:app-org.example.Browser.scope','system:app-org.example.Browser-4245.scope','user:app-org.example.Browser-4246.service']);
+});
 test('installed inactive services remain visible and missing required units need attention',async()=>{
  const run=async(_bin:string,args:string[])=>args.includes('list-unit-files')?JSON.stringify([{unit_file:'idle.service',state:'disabled'}]):args.includes('list-units')?'[]':'Id=idle.service\nActiveState=inactive\nType=oneshot\nResult=success\n\nId=missing.service\nActiveState=inactive\nResult=success\n';
  const rows=await collectSystemd('user',['missing.service'],run);assert.equal(rows.find(u=>u.name==='idle.service')!.health,'idle');assert.equal(rows.find(u=>u.name==='missing.service')?.health,'error');

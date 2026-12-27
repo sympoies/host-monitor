@@ -72,9 +72,12 @@ export async function collectSystemdMounts(scope:string,required:string[]=[],run
   return {...unit,health};
  });
 }
-async function failed(scope:string):Promise<FailedUnit[]> {
+export async function collectFailedUnits(scope:string,run:Run=command):Promise<FailedUnit[]> {
  const prefix=scope==='user'?['--user']:[];
- return (JSON.parse(await command('systemctl',[...prefix,'list-units','--failed','--no-pager','--output=json'])) as UnitRow[]).map(r=>({scope,name:r.unit,active:r.active,sub:r.sub}));
+ const rows=JSON.parse(await run('systemctl',[...prefix,'list-units','--failed','--no-pager','--output=json'])) as UnitRow[];
+ if(!rows.length)return [];
+ const results=new Map(parseProperties(await run('systemctl',[...prefix,'show','--no-pager','--property=Id,Result','--',...rows.map(r=>r.unit)])).map(p=>[p.Id,p.Result]));
+ return rows.map(r=>({scope,name:r.unit,active:r.active,sub:r.sub,result:results.get(r.unit)}));
 }
 // MESSAGE is read only to match benign message patterns locally; it is never kept in the entries.
 export async function journal(scope:string,run:Run=command,policy:JournalPolicy=journalPolicy()):Promise<JournalEntry[]> {
@@ -153,7 +156,7 @@ export async function collect(config:HostConfig,{platform=process.platform,hostn
   part('disks',async()=>parseDisks(await command('df',['-B1','--exclude-type=fuse.portal','--output=source,fstype,size,used,avail,pcent,target'])),value=>result.disks=value),
   ...scopes.flatMap(scope=>[
    part(scope+' services',()=>collectSystemd(scope,config.required?.[scope]??[],command,{dir:process.env.XDG_RUNTIME_DIR}),v=>result.services.push(...v)),
-   part(scope+' failed units',()=>failed(scope),v=>result.failedUnits.push(...v)),
+   part(scope+' failed units',()=>collectFailedUnits(scope),v=>result.failedUnits.push(...v)),
    part(scope+' journal',()=>journal(scope,command,journalRules),v=>result.journalErrors.push(...v)),
   ]),
   ...(requiredSystemMounts.length?[part('system mounts',()=>collectSystemdMounts('system',requiredSystemMounts,run),v=>result.services.push(...v))]:[]),

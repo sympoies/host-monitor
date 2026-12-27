@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {collectSystemd} from '../src/collector.ts';
+import {collectFailedUnits,collectSystemd} from '../src/collector.ts';
 
 interface Unit{active:string;sub:string;memory:number;loaded?:boolean;aliases?:string[]}
 // A fake systemd that records which units each `show` asks for. Like systemctl, list-units reports only the primary
@@ -61,4 +61,12 @@ test('without a usable cache every refresh asks about every unit',async t=>{
  for(const file of await fs.readdir(dir))await fs.writeFile(path.join(dir,file),'{"steady');
  assert.equal((await collectSystemd('system',[],run,{dir,now:60_000}))[0].active,'active');
  assert.equal(shows.length,6);
+});
+
+test('failed units carry the result that systemctl show reports for them',async()=>{
+ const units={'app-org.example.Browser-4242.scope':'resources','web.service':'exit-code'},calls:string[][]=[];
+ const run=async(_bin:string,args:string[])=>{calls.push(args);return args.includes('list-units')?JSON.stringify(Object.keys(units).map(unit=>({unit,active:'failed',sub:'failed'}))):Object.entries(units).reverse().map(([id,result])=>`Id=${id}\nResult=${result}`).join('\n\n');};
+ assert.deepEqual(await collectFailedUnits('user',run),Object.entries(units).map(([name,result])=>({scope:'user',name,active:'failed',sub:'failed',result})));
+ assert.ok(calls.every(args=>args[0]==='--user'));assert.deepEqual(calls[1].slice(calls[1].indexOf('--')+1),Object.keys(units));
+ let asked=0;assert.deepEqual(await collectFailedUnits('system',async()=>{asked++;return '[]';}),[]);assert.equal(asked,1,'no detail query without failed units');
 });

@@ -1,7 +1,7 @@
 import {attentionFor,parseContainers} from '../src/model.ts';
 import {test} from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs/promises';import os from 'node:os';import path from 'node:path';import {once} from 'node:events';
 import {createTracker,createNotifier,createHistory,webhookUrl,parseQuietHours,inQuietHours} from '../src/alerts.ts';
-import {createMonitor} from '../src/server.ts';import type {Attention} from '../src/model.ts';import type net from 'node:net';
+import {createMonitor} from '../src/server.ts';import type {Attention,FailedUnit} from '../src/model.ts';import type net from 'node:net';
 const port=(s:net.Server)=>(s.address() as net.AddressInfo).port;
 const T0=Date.parse('2026-09-28T04:00:00Z');
 const stopped={severity:'error',kind:'service',title:'web.service',detail:'user · inactive · success'};
@@ -166,6 +166,22 @@ test('a stopped required service produces exactly one notification and one recov
    const again=createMonitor(config,{now:()=>clock,fetch:fetchImpl,sleep:async()=>{},run:async()=>({stdout:JSON.stringify(snap(clock,attention))})});await again.refresh();await again.idle();again.stop();assert.equal(calls.length,3,'an item already notified is not repeated after restart');
    assert.equal((await (await fetch(base+'/api/events')).json() as any).events.length,3);});
  }finally{await fs.rm(dir,{recursive:true,force:true});}
+});
+test('failed job scopes and app scopes that never started reach the event history without attention or alerts',async()=>{
+ let clock=T0,failedUnits:FailedUnit[]=[];const {calls,fetchImpl}=recorder();
+ const monitor=createMonitor({hosts:[host],alerts:{webhookUrl:'http://127.0.0.1:8000/notify',graceSeconds:0}},{now:()=>clock,fetch:fetchImpl,sleep:async()=>{},run:async()=>({stdout:JSON.stringify({...snap(clock,attentionFor({failedUnits})),failedUnits})})});
+ await serve(monitor,async base=>{
+  const step=async(units:FailedUnit[])=>{failedUnits=units;clock+=20000;await monitor.refresh();await monitor.idle();return (await (await fetch(base+'/api/fleet')).json() as any).hosts[0].snapshot.attention;};
+  const history=async()=>(await (await fetch(base+'/api/events')).json() as any).events.map((e:any)=>[e.type,e.title,e.detail]).reverse();
+  const quiet=[['app-org.example.Browser-4242.scope','resources'],['run-p42-i7.scope','exit-code']];
+  await step([]);
+  assert.deepEqual(await step(quiet.map(([name,result])=>({scope:'user',name,result}))),[]);
+  await step([]);
+  assert.deepEqual(await history(),['attention','recovered'].flatMap(type=>quiet.map(([name,result])=>[type,name,'user · '+result])));
+  assert.equal(calls.length,0);
+  assert.equal((await step([{scope:'user',name:'app-org.example.Browser-4243.scope',result:'oom-kill'},{scope:'user',name:'web.service',result:'resources'}])).length,2);
+  assert.deepEqual(calls.map(c=>c.body.body.split(' — ')[0]),['app-org.example.Browser-4243.scope','web.service']);
+ });
 });
 test('a hung host times out on its own without delaying other hosts',async()=>{
  const monitor=createMonitor({hosts:[{...host,name:'hung',ssh:'hung',timeoutSeconds:0.3},host]},{run:async(_bin:string,args:string[])=>args.includes('hung')?new Promise(()=>{}):{stdout:JSON.stringify(snap(Date.now()))}});

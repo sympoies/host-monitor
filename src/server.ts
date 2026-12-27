@@ -7,6 +7,7 @@ import {createTracker,createNotifier,createHistory,webhookUrl,parseQuietHours,in
 import type {AlertEvent,NotifierOptions,QuietHours,TrackerState} from './alerts.ts';
 import {createBeszelHub,hubUrl,hubSystemName} from './beszel.ts';
 import type {HubFetch,HubResources} from './beszel.ts';
+import {historyOnlyUnits} from './model.ts';
 import type {Attention,Disk,Snapshot} from './model.ts';
 import http from 'node:http';
 import fs from 'node:fs/promises';
@@ -225,7 +226,7 @@ export function createMonitor(config:ServerConfig,{run=exec,now=()=>Date.now(),f
    // An unreachable best-effort host is only probed, on the backoff schedule, until a probe succeeds.
    if(backoff.has(name)&&!await reachable(h)){bump(h);state.set(name,{...old,status:'offline',lastAttempt:at,error:'collector-unavailable',reachability:reach(h,old)});notifier?.tick(now());return;}
    backoff.delete(name);
-   try{const snapshot=await collectHost(h);state.set(name,{name,importantServices:h.importantServices,logUnits:h.logUnits,refreshSeconds:h.refreshSeconds,status:'online',snapshot,lastAttempt:at,lastSuccess:new Date(now()).toISOString()});record(tracker.online(name,snapshot.attention,now(),restartCounts(snapshot),transitioning(snapshot)));
+   try{const snapshot=await collectHost(h);state.set(name,{name,importantServices:h.importantServices,logUnits:h.logUnits,refreshSeconds:h.refreshSeconds,status:'online',snapshot,lastAttempt:at,lastSuccess:new Date(now()).toISOString()});record(tracker.online(name,[...snapshot.attention,...historyOnlyUnits(snapshot.failedUnits)],now(),restartCounts(snapshot),transitioning(snapshot)));
     if(hub&&snapshot.resources==='external'&&!h.router)await readBeszel(h);}
    catch{
     // A failed collection of a best-effort host is followed by one cheap probe: unreachable starts the backoff.
