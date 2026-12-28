@@ -8,7 +8,7 @@ test('collector CLI executes through the installed current-release symlink',asyn
 });
 test('collector CLI reports an invalid journal configuration by its fixed reason',async()=>{
  const tmp=await fs.mkdtemp(path.join(os.tmpdir(),'host-monitor-journal-'));
- try{await fs.writeFile(tmp+'/host.json',JSON.stringify({name:os.hostname(),journal:{benign:[{unit:'a.service',message:'Interface veth[0-9]+ not found'}]}}));
+ try{await fs.writeFile(tmp+'/host.json',JSON.stringify({name:os.hostname(),journal:{benign:[{unit:'a.service',message:'Interface "veth[0-9]+" not found.'}]}}));
  await assert.rejects(exec(process.execPath,[root+'/src/collector.ts','--config',tmp+'/host.json']),(error:any)=>error.code===1&&JSON.parse(error.stderr).reason==='invalid-journal-config');
  }finally{await fs.rm(tmp,{recursive:true,force:true});}
 });
