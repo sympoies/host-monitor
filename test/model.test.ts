@@ -73,7 +73,7 @@ test('journal thresholds fit the bounded sample, message rules are linear globs,
  await journal('system',journalRows([]),journalPolicy());assert.equal(journalArgs[journalArgs.indexOf('-n')+1],'2000','each scope reads at most 2000 newest error rows');
  assert.equal(journalPolicy({threshold:2000}).threshold,2000);assert.throws(()=>journalPolicy({threshold:2001}),/invalid-journal-config/,'a threshold above the sample could never be reached');
  const glob=journalPolicy({benign:[{unit:'a.service',messageGlob:'Interface "*" not found.'},{unit:'b.service',messageGlob:'Failed (code *) [retry+1]?'},{unit:'c.service',messageGlob:'Failed to enqueue job for dev-disk-by\\x2duuid-*.device'},{unit:'d.service',messageGlob:'^Interface "veth[0-9]+" not found.$'}]});
- assert.equal(glob.isBenign('a.service','Interface "veth1" not found.'),true);assert.equal(glob.isBenign('a.service','Interface "veth1" not found here'),false,'a rule matches the whole message');
+ assert.equal(glob.isBenign('a.service','Interface "veth1" not found.'),true);assert.equal(glob.isBenign('a.service','Interface "veth1" not found. here'),false,'a rule matches the whole message');
  assert.equal(glob.isBenign('b.service','Failed (code 1) [retry+1]?'),true,'only * is special in messageGlob');
  assert.equal(glob.isBenign('c.service','Failed to enqueue job for dev-disk-by\\x2duuid-1234.device'),true,'backslashes are literal');
  assert.equal(glob.isBenign('d.service','^Interface "veth[0-9]+" not found.$'),true,'regular-expression characters are literal text');assert.equal(glob.isBenign('d.service','Interface "veth1" not found.'),false);
