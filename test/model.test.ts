@@ -1,4 +1,4 @@
-import {test} from 'node:test';import assert from 'node:assert/strict';
+import {test} from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import path from 'node:path';
 import {parseMeminfo,cpuBusy,classifyUnit,parseDisks,attentionFor,parseContainers,parseGpus,loopbackProbeUrl,journalPolicy} from '../src/model.ts';
 import {collectSystemd,journal} from '../src/collector.ts';
 import {projectSnapshot} from '../src/schema.ts';
@@ -36,9 +36,9 @@ test('a single benign-unit journal error raises no attention, the same unit off 
  assert.ok(journalArgs.includes('--since=-60m'),'the default window stays one hour');assert.ok(!journalArgs.some(a=>a.includes('MESSAGE')),'messages are read only for message patterns');
 });
 test('journal attention needs the configured count within the window; benign rules match unit globs and message patterns locally',async()=>{
- const policy=journalPolicy({threshold:3,windowMinutes:30,benign:[{unit:'networkd-dispatcher.service',messageGlob:'Interface * not found'},{unit:'session-*.scope'}]});
+ const policy=journalPolicy({threshold:3,windowMinutes:30,benign:[{unit:'networkd-dispatcher.service',messageGlob:'Interface "*" not found.'},{unit:'session-*.scope'}]});
  const rows=await journal('system',journalRows([
-  {_SYSTEMD_UNIT:'networkd-dispatcher.service',MESSAGE:'Interface veth1a2b not found'},{_SYSTEMD_UNIT:'session-12.scope',MESSAGE:'transient'},
+  {_SYSTEMD_UNIT:'networkd-dispatcher.service',MESSAGE:'Interface "veth1a2b" not found.'},{_SYSTEMD_UNIT:'session-12.scope',MESSAGE:'transient'},
   {_SYSTEMD_UNIT:'networkd-dispatcher.service',MESSAGE:'unexpected failure'},
   ...Array.from({length:3},()=>({_SYSTEMD_UNIT:'noisy.service',MESSAGE:'boom'}))]),policy);
  assert.ok(journalArgs.includes('--since=-30m'));assert.ok(journalArgs.some(a=>a.includes('MESSAGE')));
@@ -46,11 +46,25 @@ test('journal attention needs the configured count within the window; benign rul
  assert.deepEqual(rows.map(r=>[r.unit,r.count,r.benign??false]),[['networkd-dispatcher.service',1,true],['session-12.scope',1,true],['networkd-dispatcher.service',1,false],['noisy.service',3,false]]);
  assert.deepEqual(attentionFor({journalErrors:rows},policy).map(a=>[a.title,a.detail]),[['noisy.service','system · 3 errors in the last 30 min']]);
  assert.deepEqual(projectSnapshot(JSON.parse(JSON.stringify({schemaVersion:1,host:'h',collectedAt:'2026-01-01T00:00:00Z',hardware:{cpuCount:1,load:[]},journalErrors:rows}))).journalErrors.map(r=>r.benign??false),[true,true,false,false]);
- for(const bad of [{threshold:0},{windowMinutes:1441},{benign:[{unit:''}]},{benign:[{unit:'a.service',messageGlob:''}]},{benign:[{unit:'*'}]},{benign:[{unit:'**',messageGlob:'Interface * not found'}]},{benign:[{unit:'a.service',messageGlob:'*'}]},{extra:1}])assert.throws(()=>journalPolicy(bad as any),/invalid-journal-config/);
+ for(const bad of [{threshold:0},{windowMinutes:1441},{benign:[{unit:''}]},{benign:[{unit:'a.service',messageGlob:''}]},{benign:[{unit:'*'}]},{benign:[{unit:'**',messageGlob:'Interface "*" not found.'}]},{benign:[{unit:'a.service',messageGlob:'*'}]},{extra:1}])assert.throws(()=>journalPolicy(bad as any),/invalid-journal-config/);
+});
+test('documented Interface benign examples match the real journal message shape',()=>{
+ // The real message quotes the interface name and ends with a period, e.g. Interface "veth1a2b" not found.
+ const documented:string[]=[];
+ const readme=fs.readFileSync(path.join(import.meta.dirname,'..','README.md'),'utf8');
+ const example=readme.match(/```json\n([\s\S]*?)\n```/)?.[1];assert.ok(example,'README documents a journal example');
+ for(const rule of (JSON.parse(example).journal.benign as {messageGlob?:string}[]))if(rule.messageGlob?.startsWith('Interface'))documented.push(rule.messageGlob);
+ for(const m of fs.readFileSync(path.join(import.meta.dirname,'..','DEVELOPMENT.md'),'utf8').matchAll(/such as `(Interface [^`]*)`/g))documented.push(m[1]);
+ assert.ok(documented.length>=2,'both README and DEVELOPMENT document an Interface example');
+ for(const glob of documented){
+  const policy=journalPolicy({benign:[{unit:'networkd-dispatcher.service',messageGlob:glob}]});
+  assert.equal(policy.isBenign('networkd-dispatcher.service','Interface "veth1a2b" not found.'),true,`documented glob ${glob} must match a real-shaped veth message`);
+  assert.equal(policy.isBenign('networkd-dispatcher.service','Interface "eth0" not found.'),glob.includes('"*"'),'documented glob ' + glob + ' must match any quoted name only when it uses "*" for the name');
+ }
 });
 test('a journal with only ignored lines raises nothing; one other line from the same unit raises one card',async()=>{
- const policy=journalPolicy({benign:[{unit:'networkd-dispatcher.service',messageGlob:'Interface * not found'}]});
- const ignored=['veth1','veth2'].map(name=>({_SYSTEMD_UNIT:'networkd-dispatcher.service',MESSAGE:`Interface ${name} not found`}));
+ const policy=journalPolicy({benign:[{unit:'networkd-dispatcher.service',messageGlob:'Interface "*" not found.'}]});
+ const ignored=['veth1','veth2'].map(name=>({_SYSTEMD_UNIT:'networkd-dispatcher.service',MESSAGE:`Interface "${name}" not found.`}));
  const raised=async(lines:Record<string,string>[])=>attentionFor({journalErrors:await journal('system',journalRows(lines),policy)},policy).map(a=>[a.kind,a.title,a.detail]);
  assert.deepEqual(await raised(ignored),[]);
  assert.deepEqual(await raised([...ignored,{_SYSTEMD_UNIT:'networkd-dispatcher.service',MESSAGE:'unexpected failure'}]),[['journal','networkd-dispatcher.service','system · 1 errors in the last hour']]);
@@ -58,12 +72,12 @@ test('a journal with only ignored lines raises nothing; one other line from the 
 test('journal thresholds fit the bounded sample, message rules are linear globs, and journal attention names its scope',async()=>{
  await journal('system',journalRows([]),journalPolicy());assert.equal(journalArgs[journalArgs.indexOf('-n')+1],'2000','each scope reads at most 2000 newest error rows');
  assert.equal(journalPolicy({threshold:2000}).threshold,2000);assert.throws(()=>journalPolicy({threshold:2001}),/invalid-journal-config/,'a threshold above the sample could never be reached');
- const glob=journalPolicy({benign:[{unit:'a.service',messageGlob:'Interface * not found'},{unit:'b.service',messageGlob:'Failed (code *) [retry+1]?'},{unit:'c.service',messageGlob:'Failed to enqueue job for dev-disk-by\\x2duuid-*.device'},{unit:'d.service',messageGlob:'^Interface veth[0-9]+ not found$'}]});
- assert.equal(glob.isBenign('a.service','Interface veth1 not found'),true);assert.equal(glob.isBenign('a.service','Interface veth1 not found here'),false,'a rule matches the whole message');
+ const glob=journalPolicy({benign:[{unit:'a.service',messageGlob:'Interface "*" not found.'},{unit:'b.service',messageGlob:'Failed (code *) [retry+1]?'},{unit:'c.service',messageGlob:'Failed to enqueue job for dev-disk-by\\x2duuid-*.device'},{unit:'d.service',messageGlob:'^Interface "veth[0-9]+" not found.$'}]});
+ assert.equal(glob.isBenign('a.service','Interface "veth1" not found.'),true);assert.equal(glob.isBenign('a.service','Interface "veth1" not found here'),false,'a rule matches the whole message');
  assert.equal(glob.isBenign('b.service','Failed (code 1) [retry+1]?'),true,'only * is special in messageGlob');
  assert.equal(glob.isBenign('c.service','Failed to enqueue job for dev-disk-by\\x2duuid-1234.device'),true,'backslashes are literal');
- assert.equal(glob.isBenign('d.service','^Interface veth[0-9]+ not found$'),true,'regular-expression characters are literal text');assert.equal(glob.isBenign('d.service','Interface veth1 not found'),false);
- assert.throws(()=>journalPolicy({benign:[{unit:'a.service',message:'Interface veth[0-9]+ not found'}]} as any),/invalid-journal-config/,'the key is messageGlob, so a rule written for another syntax fails visibly');
+ assert.equal(glob.isBenign('d.service','^Interface "veth[0-9]+" not found.$'),true,'regular-expression characters are literal text');assert.equal(glob.isBenign('d.service','Interface "veth1" not found.'),false);
+ assert.throws(()=>journalPolicy({benign:[{unit:'a.service',message:'Interface "veth[0-9]+" not found.'}]} as any),/invalid-journal-config/,'the key is messageGlob, so a rule written for another syntax fails visibly');
  assert.equal(journalPolicy({benign:[{unit:'dev-disk-by\\x2duuid-*.device'}]}).isBenign('dev-disk-by\\x2duuid-1.device',undefined),true,'unit names keep systemd escapes');
  const slow=journalPolicy({benign:[{unit:'a.service',messageGlob:'*a*a*a*a*a*a*a*a*a*a*a*a*b'}]}),started=performance.now();
  assert.equal(slow.isBenign('a.service','a'.repeat(200000)),false);assert.ok(performance.now()-started<1000,'a hostile rule cannot stall a refresh');

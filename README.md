@@ -15,7 +15,7 @@ Each host is collected on its own schedule and timeout. Attention transitions ar
 A unit that logs errors by design should not hold a host in "needs attention". In the host configuration, raise the count a unit must reach within the window, and list units that never need attention (optionally only for a matching message):
 
 ```json
-{"journal":{"threshold":5,"windowMinutes":60,"benign":[{"unit":"networkd-dispatcher.service","messageGlob":"Interface veth* not found"},{"unit":"ssh.service","messageGlob":"*no more sessions*"}]}}
+{"journal":{"threshold":5,"windowMinutes":60,"benign":[{"unit":"networkd-dispatcher.service","messageGlob":"Interface \"veth*\" not found."},{"unit":"ssh.service","messageGlob":"*no more sessions*"}]}}
 ```
 
 Matching errors are not reported as attention or alerts; matched and below-threshold counts stay visible as information. Router update-available notices are also information unless the router's server entry sets `"updateNotices": "attention"`. See [DEVELOPMENT.md](DEVELOPMENT.md#host-configuration-and-collectors) for the defaults.
