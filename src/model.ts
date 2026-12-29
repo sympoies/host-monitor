@@ -99,12 +99,12 @@ export function attentionFor(snapshot:AttentionInput,journal:Pick<JournalPolicy,
   for (const unit of snapshot.services ?? []) if (unit.health==='error') events.push({severity:'error',kind:'service',title:unit.name,detail:`${unit.scope} · ${unit.active} · ${unit.result || unit.sub}`});
   for (const unit of snapshot.failedUnits ?? []) if (!isHistoryOnly(unit)&&!(snapshot.services??[]).some(s=>s.scope===unit.scope&&s.name===unit.name&&s.health==='error')) events.push({severity:'error',kind:'unit',title:unit.name,detail:unit.scope});
   for (const c of snapshot.containers??[]) if(c.health==='unhealthy'||c.state==='restarting'||c.state==='dead') events.push({severity:'error',kind:'container',title:c.name,detail:c.state==='running'?c.health:c.state});
-  function diskUsage(title:string,percent:number) {
-    if(percent>=85) events.push({severity:percent>=95?'error':'warning',kind:'disk',title,detail:`${percent}% used`});
+  function diskUsage(kind:'disk'|'inode',title:string,percent:number) {
+    if(percent>=85) events.push({severity:percent>=95?'error':'warning',kind,title,detail:`${percent}% used`});
   }
   for (const d of snapshot.disks ?? []) {
-    diskUsage(d.mount,d.percent);
-    if(d.inodePercent!==undefined) diskUsage(`${d.mount} inodes`,d.inodePercent);
+    diskUsage('disk',d.mount,d.percent);
+    if(d.inodePercent!==undefined) diskUsage('inode',`${d.mount} inodes`,d.inodePercent);
   }
   if(snapshot.memory && snapshot.memory.available/snapshot.memory.total < .1) events.push({severity:'warning',kind:'memory',title:'Memory available below 10%'});
   for(const probe of snapshot.probes??[]) if(!probe.ok) events.push({severity:'error',kind:'probe',title:probe.name,detail:probe.status?`HTTP ${probe.status}`:'Endpoint unavailable'});

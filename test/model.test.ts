@@ -151,7 +151,7 @@ test('disk inventory excludes other tmpfs mounts and preserves mounts containing
 });
 test('inode exhaustion on tmpfs /tmp raises one error even at 4% byte use',()=>{
  const disks=parseDisks(diskHeader+'tmpfs tmpfs 100 4 96 4% 500 100% /tmp');
- assert.deepEqual(attentionFor({disks}),[{severity:'error',kind:'disk',title:'/tmp inodes',detail:'100% used'}]);
+ assert.deepEqual(attentionFor({disks}),[{severity:'error',kind:'inode',title:'/tmp inodes',detail:'100% used'}]);
 });
 
 test('normal inode use and zero inode totals raise no attention',()=>{

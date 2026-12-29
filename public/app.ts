@@ -6,7 +6,7 @@ import type {Key,Language} from './i18n.js';
 interface Attention{severity:string;kind:string;title:string;detail?:string}
 interface Service{name:string;scope:string;health:string;manager?:string;description?:string;installed?:string;active?:string;sub?:string;type?:string;result?:string;required?:boolean;waived?:boolean}
 interface Container{name:string;image?:string;state?:string;status?:string;health?:string}
-interface Disk{source:string;type:string;total:number;used:number;available:number;percent:number;mount:string}
+interface Disk{source:string;type:string;total:number;used:number;available:number;percent:number;inodePercent?:number;mount:string}
 interface AgentSession{agent:string;status:string;phase:string;title?:string;repoName?:string;label?:string;role?:string;createdAt?:string;updatedAt?:string;lastActivityAt?:string;phaseChangedAt?:string;account?:string;selectedAccount?:string;accountState?:string;unreadMessageCount?:number;mode?:string;coordinationMode?:string;resumable?:boolean;lineageDepth?:number}
 interface SessionInventory{status:string;sessions:AgentSession[]}
 interface ScheduledJob{id:string;label:string;status:string;reasonCode:string;registryRevision:string;sourceRevision?:string;runtimeRevision?:string;outcome?:string;lastSuccess?:string|null;nextDue?:string|null;ageSeconds?:number;retryCount?:number;retryBudget?:number;lastFailure?:{outcome:string;reasonCode:string;at:string}|null}
@@ -215,9 +215,15 @@ function renderDisks(host:HostView,snapshot:Snapshot){
   if(host.beszel?.recordedAt)note.append(el('small',t('disks.beszelTime',{time:time(host.beszel.recordedAt),age:age(host.beszel.recordedAt)})));root.append(note);
  }
  if(!disks.length){if(!root.children.length)root.append(el('div',t('disks.none'),'check'));drawFilterTabs('disk-filters',t('filters.disks'),[],'all',()=>{});return;}
- const state=(value:number):'normal'|'warning'|'critical'=>value>=95?'critical':value>=85?'warning':'normal',counts={normal:0,warning:0,critical:0};for(const disk of disks)counts[state(disk.percent)]++;let selected=selectedFilter('disks');if(selected!=='all'&&!counts[selected as keyof typeof counts]){selected='all';sectionFilter.set('disks','all');}
+ const state=(disk:Disk)=>{
+  const value=Math.max(disk.percent,disk.inodePercent??0);
+  return value>=95?'critical':value>=85?'warning':'normal';
+ };
+ const counts={normal:0,warning:0,critical:0};for(const disk of disks)counts[state(disk)]++;let selected=selectedFilter('disks');if(selected!=='all'&&!counts[selected as keyof typeof counts]){selected='all';sectionFilter.set('disks','all');}
  drawFilterTabs('disk-filters',t('filters.disks'),[{id:'all',label:t('filter.all'),count:disks.length},{id:'normal',label:t('filter.normal'),count:counts.normal},{id:'warning',label:t('filter.warning'),count:counts.warning},{id:'critical',label:t('filter.critical'),count:counts.critical}],selected,id=>{sectionFilter.set('disks',id);renderDisks(host,snapshot);});
- for(const disk of disks){if(selected!=='all'&&state(disk.percent)!==selected)continue;const row=el('div',undefined,'disk'),name=el('div',disk.mount);name.append(el('small',[disk.source,disk.type].filter(Boolean).join(' · ')));const usage=el('div',disk.percent+'%');usage.append(bar(disk.percent));const remaining=el('div',t('disk.available',{size:bytes(disk.available)}),'disk-space');remaining.append(el('small',t('disk.used',{used:bytes(disk.used),total:bytes(disk.total)})));row.append(name,usage,remaining);root.append(row);}
+ for(const disk of disks){if(selected!=='all'&&state(disk)!==selected)continue;const row=el('div',undefined,'disk'),name=el('div',disk.mount);name.append(el('small',[disk.source,disk.type].filter(Boolean).join(' · ')));const usage=el('div',disk.percent+'%');usage.append(bar(disk.percent));
+  if(disk.inodePercent!==undefined)usage.append(el('small',t('disk.inodes',{percent:disk.inodePercent})));
+  const remaining=el('div',t('disk.available',{size:bytes(disk.available)}),'disk-space');remaining.append(el('small',t('disk.used',{used:bytes(disk.used),total:bytes(disk.total)})));row.append(name,usage,remaining);root.append(row);}
 }
 // Each card has a grip: drag it with a mouse or finger, or focus it and press an arrow key to move the card one place.
 function grip(name:string,defaults:string[]){
