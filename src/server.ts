@@ -3,7 +3,7 @@ import type {ReleaseFetch} from './router.ts';
 import {projectSnapshot} from './schema.ts';
 import {AGENTLESS_SCRIPT,agentlessSnapshot} from './agentless.ts';
 import {ADB_SCRIPT,adbSerial,adbBinary,androidSnapshot,requiredWaiver} from './android.ts';
-import {createTracker,createNotifier,createHistory,webhookUrl,parseQuietHours,inQuietHours,DEFAULT_ALERT_KINDS,DEFAULT_GRACE_MS,DEFAULT_RESTART_LOOP} from './alerts.ts';
+import {createTracker,createNotifier,createHistory,webhookUrl,parseQuietHours,inQuietHours,matchesAlertKind,DEFAULT_ALERT_KINDS,DEFAULT_GRACE_MS,DEFAULT_RESTART_LOOP} from './alerts.ts';
 import type {AlertEvent,NotifierOptions,QuietHours,TrackerState} from './alerts.ts';
 import {createBeszelHub,hubUrl,hubSystemName} from './beszel.ts';
 import type {HubFetch,HubResources} from './beszel.ts';
@@ -84,13 +84,13 @@ function graceOptions(alerts:{graceSeconds?:unknown;restartLoop?:unknown;graceOv
  for(const [i,a] of parsed.entries()){
   if(!a.during)continue;
   for(const b of parsed.slice(0,i)){
-   if(!b.during||a.kind!==b.kind||a.title!==b.title||a.host&&b.host&&a.host!==b.host)continue;
+   if(!b.during||(!matchesAlertKind(a.kind,b.kind)&&!matchesAlertKind(b.kind,a.kind))||a.title!==b.title||a.host&&b.host&&a.host!==b.host)continue;
    if(a.during.timeZone!==b.during.timeZone)throw new Error('mixed-grace-time-zones');
    if(contains(a.during,b.during.start)||contains(b.during,a.during.start))throw new Error('overlapping-grace-overrides');
   }
  }
  const graceMs=alerts.graceSeconds===undefined?DEFAULT_GRACE_MS:graceSeconds(alerts.graceSeconds);
- return {graceMs:(host:string,a:Attention,at:number)=>parsed.find(o=>(o.host===undefined||o.host===host)&&o.kind===a.kind&&o.title===a.title&&(!o.during||inQuietHours(o.during,at)))?.graceMs??graceMs,
+ return {graceMs:(host:string,a:Attention,at:number)=>parsed.find(o=>(o.host===undefined||o.host===host)&&matchesAlertKind(o.kind,a.kind)&&o.title===a.title&&(!o.during||inQuietHours(o.during,at)))?.graceMs??graceMs,
   restartLoop:loop?{restarts:loop.restarts as number,windowMs:(loop.windowSeconds as number)*1000}:DEFAULT_RESTART_LOOP};
 }
 function alertOptions(value:unknown,hostNames:string[]) {

@@ -215,3 +215,42 @@ test('fleet preserves known inode percentages and omits unavailable counts',asyn
   assert.equal(Object.hasOwn(rows[2],'inodePercent'),false);
  });
 });
+
+test('explicit disk notifications cover bytes and inodes, while inode selects only inodes',async()=>{
+ for(const kinds of [['disk'],['inode'],['disk','inode'],['service']]){
+  const posts:string[]=[];
+  let disks=parseDisks('header\ntmpfs tmpfs 100 4 96 4% 500 1% /tmp');
+  const monitor=createMonitor({hosts:[host],alerts:{webhookUrl:'http://127.0.0.1:8000/notify',kinds,graceSeconds:0}},{
+   run:async()=>({stdout:JSON.stringify({...snapshot,disks,attention:attentionFor({disks})})}),
+   fetch:async(_url,init)=>{posts.push(JSON.parse(String(init.body)).body);return {ok:true,status:200};}
+  });
+  try{
+   await monitor.refresh();
+   disks=parseDisks('header\ntmpfs tmpfs 100 95 5 95% 500 100% /tmp');
+   await monitor.refresh();
+   await monitor.idle();
+   const inode='/tmp inodes — 100% used';
+   assert.deepEqual(posts,kinds.includes('disk')?['/tmp — 95% used',inode]:kinds.includes('inode')?[inode]:[],kinds.join(','));
+  }finally{monitor.stop();}
+ }
+});
+
+test('disk grace overrides and quiet hours exceptions apply to inode pressure',async()=>{
+ const posts:string[]=[];
+ const alerts={webhookUrl:'http://127.0.0.1:8000/notify',kinds:['disk'],
+  graceOverrides:[{kind:'disk',title:'/tmp inodes',graceSeconds:0}],
+  quietHours:{start:'23:00',end:'07:00',timeZone:'UTC',exceptions:[{kind:'disk',item:'/tmp inodes'}]}};
+ let disks=parseDisks('header\ntmpfs tmpfs 100 4 96 4% 500 1% /tmp');
+ const monitor=createMonitor({hosts:[host],alerts},{
+  now:()=>Date.parse(snapshot.collectedAt),
+  run:async()=>({stdout:JSON.stringify({...snapshot,disks,attention:attentionFor({disks})})}),
+  fetch:async(_url,init)=>{posts.push(JSON.parse(String(init.body)).body);return {ok:true,status:200};}
+ });
+ try{
+  await monitor.refresh();
+  disks=parseDisks('header\ntmpfs tmpfs 100 4 96 4% 500 100% /tmp');
+  await monitor.refresh();
+  await monitor.idle();
+  assert.deepEqual(posts,['/tmp inodes — 100% used']);
+ }finally{monitor.stop();}
+});

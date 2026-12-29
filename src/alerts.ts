@@ -11,8 +11,10 @@ export interface Message{title:string;body:string;type:string;format?:string}
 type Fetch=(input:URL,init:RequestInit)=>Promise<Pick<Response,'ok'|'status'>&{body?:{cancel?:()=>Promise<void>}|null}>;
 type Log=(message:string)=>void;
 
-// Beszel owns resource thresholds; by default host-monitor notifies for service-semantic attention and for Android
-// device attention, which Beszel cannot collect (fleet-infra decision 0003).
+// Beszel handles byte thresholds by default. An explicit disk rule covers both disk metrics.
+export function matchesAlertKind(rule:string,kind:string){
+ return rule===kind||(rule==='disk'&&kind==='inode');
+}
 export const DEFAULT_ALERT_KINDS=['service','unit','container','probe','device','job','inode'];
 export const MESSAGE_PREFIX='[host-monitor]';
 const key=(kind:string,title:string)=>kind+'\0'+title;
@@ -142,7 +144,7 @@ export function createNotifier({url,authEnv,env=process.env,kinds=DEFAULT_ALERT_
  // Transitions of history-only units are never sent; independent resource monitoring owns host memory pressure.
  // Their detail starts with the scope and result, see historyOnlyUnits.
  const historyOnly=(e:AlertEvent)=>{const [scope='',result]=e.detail?.split(' · ')??[];return e.kind==='unit'&&isHistoryOnly({scope,name:e.title,result});};
- const alertable=(e:AlertEvent)=>!historyOnly(e)&&(e.type==='offline'||e.type==='online'||kinds.includes(e.kind));
+ const alertable=(e:AlertEvent)=>!historyOnly(e)&&(e.type==='offline'||e.type==='online'||kinds.some(kind=>matchesAlertKind(kind,e.kind)));
  const clip=(s:string)=>s.length>3500?s.slice(0,3499)+'…':s;
  function format(e:AlertEvent):Message {
   const title=`${MESSAGE_PREFIX} ${e.host}: `;
@@ -175,7 +177,7 @@ export function createNotifier({url,authEnv,env=process.env,kinds=DEFAULT_ALERT_
  function submit(events:AlertEvent[],at:number) {
   const list=events.filter(alertable);if(!list.length)return;
   if(inQuietHours(quiet,at)){
-   for(const e of list){if(quiet?.exceptions.some(x=>x.kind===e.kind&&(x.item===undefined||x.item===e.title))){enqueue(format(e));continue;}const k=e.host+'\0'+key(e.kind,e.title),held=deferred.get(k);
+   for(const e of list){if(quiet?.exceptions.some(x=>matchesAlertKind(x.kind,e.kind)&&(x.item===undefined||x.item===e.title))){enqueue(format(e));continue;}const k=e.host+'\0'+key(e.kind,e.title),held=deferred.get(k);
     if(held&&(e.type==='recovered'||e.type==='online')&&(held.type==='attention'||held.type==='offline'))deferred.delete(k);else deferred.set(k,e);}
    return;
   }
