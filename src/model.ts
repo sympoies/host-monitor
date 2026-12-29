@@ -4,7 +4,7 @@ import type {JobInventory} from './jobs.ts';
 import type {SessionInventory} from './sessions.ts';
 export type Health='ok'|'error'|'idle'|'inactive'|'transition'|'unknown';
 export interface MemInfo{total:number;available:number;used:number;swapTotal:number;swapUsed:number}
-export interface Disk{source:string;type:string;total:number;used:number;available:number;percent:number;mount:string}
+export interface Disk{source:string;type:string;total:number;used:number;available:number;percent:number;inodePercent?:number;mount:string}
 /** `waived` marks a normally required process that the host's configuration does not require; it is then never `required`. */
 export interface Service{name:string;scope:string;health:Health;manager?:string;description?:string;installed?:string;active?:string;sub?:string;type?:string;result?:string;exitCode?:number|null;memoryBytes?:number|null;lastExit?:string|null;lastStarted?:string|null;triggers?:string;restarts?:number|null;required?:boolean;waived?:boolean}
 export interface FailedUnit{scope:string;name:string;active?:string;sub?:string;result?:string}
@@ -21,7 +21,7 @@ export interface AndroidSensor{name:string;temperature:number}
 export interface AndroidInfo{model?:string;release?:string;battery?:AndroidBattery;protection?:boolean|null;thermal?:{status:number;sensors:AndroidSensor[]}}
 export interface Snapshot{schemaVersion:number;notices?:Attention[];host:string;collectedAt:string;platform?:string;resources?:'collected'|'external';agentless?:boolean;router?:RouterInfo;jobs?:JobInventory;agentSessions?:SessionInventory;hardware:Hardware;memory?:MemInfo;disks?:Disk[];services:Service[];failedUnits:FailedUnit[];containers:Container[];journalErrors:JournalEntry[];collectionIssues:string[];probes:Probe[];gpus?:Gpu[];android?:AndroidInfo;attention:Attention[]}
 /** The fields attentionFor reads; tests pass partial snapshots. */
-export interface AttentionInput{jobs?:JobInventory;collectionIssues?:string[];services?:Pick<Service,'name'|'scope'|'health'|'active'|'result'|'sub'>[];failedUnits?:FailedUnit[];containers?:Pick<Container,'name'|'health'|'state'>[];disks?:Pick<Disk,'mount'|'percent'>[];memory?:Pick<MemInfo,'available'|'total'>;probes?:Pick<Probe,'name'|'ok'|'status'>[];journalErrors?:Pick<JournalEntry,'unit'|'scope'|'count'|'benign'>[]}
+export interface AttentionInput{jobs?:JobInventory;collectionIssues?:string[];services?:Pick<Service,'name'|'scope'|'health'|'active'|'result'|'sub'>[];failedUnits?:FailedUnit[];containers?:Pick<Container,'name'|'health'|'state'>[];disks?:Pick<Disk,'mount'|'percent'|'inodePercent'>[];memory?:Pick<MemInfo,'available'|'total'>;probes?:Pick<Probe,'name'|'ok'|'status'>[];journalErrors?:Pick<JournalEntry,'unit'|'scope'|'count'|'benign'>[]}
 export interface UnitState{name:string;active?:string;sub?:string;result?:string;type?:string}
 export function parseMeminfo(text:string):MemInfo {
   const values:Record<string,number> = Object.fromEntries(text.trim().split('\n').map(line => {
@@ -52,9 +52,11 @@ export function classifyUnit(unit:UnitState, required:string[] = []):Health {
 }
 export function parseDisks(text:string):Disk[] {
   return text.trim().split('\n').slice(1).map(line=>{
-    const [source,type,size,used,available,percent,...mount] = line.trim().split(/\s+/);
-    return {source,type,total:Number(size),used:Number(used),available:Number(available),percent:Number(percent.replace('%','')),mount:mount.join(' ')};
-  }).filter(d=>d.total>0 && !['tmpfs','devtmpfs','overlay','squashfs','efivarfs'].includes(d.type));
+    const [source,type,size,used,available,percent,inodes,inodeUse,...mount] = line.trim().split(/\s+/);
+    const inodePercent=Number(inodeUse.replace('%',''));
+    return {source,type,total:Number(size),used:Number(used),available:Number(available),percent:Number(percent.replace('%','')),mount:mount.join(' '),
+      inodePercent:Number(inodes)>0 && Number.isFinite(inodePercent) ? inodePercent : undefined};
+  }).filter(d=>d.total>0 && (d.mount==='/tmp' || d.type!=='tmpfs') && !['devtmpfs','overlay','squashfs','efivarfs'].includes(d.type));
 }
 // Failed user scopes that say nothing about host service health; they are kept in the event history only.
 // systemd-run scopes (run-u<id>.scope and run-p<pid>-i<id>.scope) are individual jobs. A desktop app scope
@@ -97,7 +99,13 @@ export function attentionFor(snapshot:AttentionInput,journal:Pick<JournalPolicy,
   for (const unit of snapshot.services ?? []) if (unit.health==='error') events.push({severity:'error',kind:'service',title:unit.name,detail:`${unit.scope} · ${unit.active} · ${unit.result || unit.sub}`});
   for (const unit of snapshot.failedUnits ?? []) if (!isHistoryOnly(unit)&&!(snapshot.services??[]).some(s=>s.scope===unit.scope&&s.name===unit.name&&s.health==='error')) events.push({severity:'error',kind:'unit',title:unit.name,detail:unit.scope});
   for (const c of snapshot.containers??[]) if(c.health==='unhealthy'||c.state==='restarting'||c.state==='dead') events.push({severity:'error',kind:'container',title:c.name,detail:c.state==='running'?c.health:c.state});
-  for (const d of snapshot.disks ?? []) if(d.percent>=85) events.push({severity:d.percent>=95?'error':'warning',kind:'disk',title:d.mount,detail:`${d.percent}% used`});
+  function diskUsage(title:string,percent:number) {
+    if(percent>=85) events.push({severity:percent>=95?'error':'warning',kind:'disk',title,detail:`${percent}% used`});
+  }
+  for (const d of snapshot.disks ?? []) {
+    diskUsage(d.mount,d.percent);
+    if(d.inodePercent!==undefined) diskUsage(`${d.mount} inodes`,d.inodePercent);
+  }
   if(snapshot.memory && snapshot.memory.available/snapshot.memory.total < .1) events.push({severity:'warning',kind:'memory',title:'Memory available below 10%'});
   for(const probe of snapshot.probes??[]) if(!probe.ok) events.push({severity:'error',kind:'probe',title:probe.name,detail:probe.status?`HTTP ${probe.status}`:'Endpoint unavailable'});
   for(const entry of snapshot.journalErrors??[]) if(!entry.benign&&entry.count>=journal.threshold) events.push({severity:'warning',kind:'journal',title:entry.unit,detail:`${entry.scope} · ${entry.count} errors in the last ${journal.windowMinutes===60?'hour':journal.windowMinutes+' min'}`});
