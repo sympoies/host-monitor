@@ -13,7 +13,7 @@ type Log=(message:string)=>void;
 
 // Beszel owns resource thresholds; by default host-monitor notifies for service-semantic attention and for Android
 // device attention, which Beszel cannot collect (fleet-infra decision 0003).
-export const DEFAULT_ALERT_KINDS=['service','unit','container','probe','device','job'];
+export const DEFAULT_ALERT_KINDS=['service','unit','container','probe','device','job','inode'];
 export const MESSAGE_PREFIX='[host-monitor]';
 const key=(kind:string,title:string)=>kind+'\0'+title;
 const bounded=(v:unknown,max=512)=>typeof v==='string'&&v.length<=max?v:undefined;

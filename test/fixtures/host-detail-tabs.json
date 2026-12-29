@@ -18,8 +18,9 @@
         "hardware": {"cpuCount": 8, "cpuBusy": 24, "load": [0.4, 0.3, 0.2], "uptime": 90000, "kernel": "Linux"},
         "memory": {"total": 8000000000, "available": 5000000000, "used": 3000000000},
         "disks": [
-          {"source": "/dev/example", "type": "ext4", "total": 100000000000, "used": 40000000000, "available": 60000000000, "percent": 40, "mount": "/"},
-          {"source": "/dev/example-data", "type": "ext4", "total": 100000000000, "used": 90000000000, "available": 10000000000, "percent": 90, "mount": "/data"}
+          {"source": "/dev/example", "type": "ext4", "total": 100000000000, "used": 40000000000, "available": 60000000000, "percent": 40, "inodePercent": 0, "mount": "/"},
+          {"source": "/dev/example-data", "type": "ext4", "total": 100000000000, "used": 90000000000, "available": 10000000000, "percent": 90, "mount": "/data"},
+          {"source": "tmpfs", "type": "tmpfs", "total": 100000000, "used": 4000000, "available": 96000000, "percent": 4, "inodePercent": 100, "mount": "/tmp"}
         ],
         "services": [
           {"name": "web.service", "scope": "system", "health": "ok", "active": "active", "required": true},

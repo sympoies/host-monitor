@@ -22,7 +22,7 @@ Run browser acceptance against a running server with `node scripts/accept-browse
 
 A host configuration has `name` (the server host name, without dots), optional `identity`, `required` (`system` and `user` lists), `probes`, `docker`, `requiredContainers`, and `nvidia`. The collector refuses to run unless the machine hostname matches `identity`, or `name` when `identity` is absent; both sides are compared case-insensitively after removing a `.local` suffix, so a Mac that reports `MacBook.local` uses `"identity": "MacBook"`. Installers check this before they switch releases; see [installer preflight, refusals, and rollback](#installer-preflight-refusals-and-rollback).
 
-Linux disk rows include a separately mounted `/tmp`, including tmpfs. Other tmpfs mounts stay excluded. The same `df` call supplies byte and inode usage. The collector omits `inodePercent` when the inode total is zero or the percentage is unavailable. Each metric independently raises disk attention at 85% (warning) and 95% (error). Inode titles append ` inodes` to the mount path.
+Linux disk rows include a separately mounted `/tmp`, including tmpfs. Other tmpfs mounts stay excluded. The same `df` call supplies byte and inode usage. The collector omits `inodePercent` when the inode total is zero or the percentage is unavailable. Bytes (`disk`) and inodes (`inode`) independently raise attention at 85% (warning) and 95% (error). Inode titles append ` inodes` to the mount path. The fleet API preserves known inode percentages. Disk rows show them beside byte usage and filters use the higher severity.
 
 A host configuration may set `journal` to keep known-noisy units out of attention:
 
@@ -240,7 +240,7 @@ The optional `alerts` object sends transitions to a notification relay. The keys
 | --- | --- |
 | `webhookUrl` | Required. A plain `http`/`https` URL on loopback (`127.0.0.1`, `localhost`, `[::1]`) or the tailnet (`*.ts.net` or `100.64.0.0/10`). URLs with credentials or a query string are rejected. |
 | `authEnv` | Optional. The name of an environment variable whose value is sent as `Authorization: Bearer <value>`. Configuration never holds a token. |
-| `kinds` | Attention kinds that are notified. Default: `service`, `unit`, `container`, `probe`, `device`. Other kinds are recorded in history only. |
+| `kinds` | Attention kinds that are notified. Default: `service`, `unit`, `container`, `probe`, `device`, `job`, `inode`. An explicit list replaces the defaults. Other kinds are recorded in history only. |
 | `offlineAfterSeconds` | Default 300; `0` disables offline alerts. |
 | host `offlineAfterSeconds` | Per host entry, not under `alerts`. Overrides the value above for that host, and is the only way an `adb` device raises an offline alert: it alerts once after this many seconds without a successful collection and sends a recovery when collection returns. Unset, an adb device never alerts offline. The count starts at the first failure after the server starts, so a restart delays the alert. |
 | `quietHours` | `{"start":"23:00","end":"07:00","timeZone":"Asia/Taipei"}`. During quiet hours alerts are held and sent afterwards as one summary; an item that recovers meanwhile is dropped. Optional `exceptions` entries match an exact `kind` and, when supplied, exact `item` title; matching alerts and recoveries are sent immediately. Without `quietHours`, alerts are not held. |
@@ -267,8 +267,8 @@ Every title starts with `[host-monitor]`.
 
 Alert ownership follows fleet-infra decision 0002:
 
-- Beszel alerts on resource thresholds (CPU, memory, disk, temperature, GPU) and on agent host-down. Its failed-systemd alert stays disabled.
-- host-monitor alerts on service health: required units and launchd jobs, containers, and probes.
+- Beszel alerts on resource thresholds (CPU, memory, disk bytes, temperature, GPU) and on agent host-down. Its failed-systemd alert stays disabled.
+- host-monitor alerts on Linux inode pressure and service health: required units and launchd jobs, containers, and probes.
 - Failed transient `systemd-run` user job scopes (`run-u<digits>.scope` and `run-p<digits>-i<digits>.scope`) are recorded in the event history, but they raise no attention and send no alert. Their recovery is likewise history-only; resource monitoring independently alerts on host memory pressure.
 - The same applies to a user app scope (`app-<name>-<digits>.scope`) whose result is `resources`. A desktop starts each app in such a scope, and this result means that the app's process was gone before systemd could move it there, so the scope never started. An app scope with any other result, such as `oom-kill`, still alerts, and so does a service with the result `resources`.
 - host-monitor also alerts on Android device attention (`device`: battery temperature, battery health, `/data`, battery protection), because Beszel cannot collect Android (fleet-infra decision 0003).

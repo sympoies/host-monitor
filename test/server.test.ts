@@ -1,3 +1,5 @@
+import http from 'node:http';
+import {attentionFor,parseDisks} from '../src/model.ts';
 import {test} from 'node:test';import fs from 'node:fs/promises';import os from 'node:os';import path from 'node:path';import net from 'node:net';import assert from 'node:assert/strict';import {once} from 'node:events';import {createMonitor} from '../src/server.ts';import type {Runner} from '../src/server.ts';
 type Monitor=ReturnType<typeof createMonitor>;const port=(s:net.Server)=>(s.address() as net.AddressInfo).port;
 const host={name:'collector-a',ssh:'collector-a',node:'/usr/bin/node',collector:'/app/collector.ts',config:'/app/host.json'};
@@ -170,4 +172,46 @@ test('heartbeat health is absent unless configured and rejects an unusable confi
  const valid={file:'/state/beat.json',maxAgeSeconds:600,during:{start:'10:00',end:'20:00',timeZone:'Asia/Tokyo'}};
  for(const change of [{file:'beat.json'},{maxAgeSeconds:'600'},{maxAgeSeconds:0},{during:undefined},{during:{start:'10:00',end:'10:00'}},{during:{start:'10:00',end:'20:00',timeZone:'Nowhere/None'}}])
   assert.throws(()=>createMonitor({hosts:[host],heartbeat:{...valid,...change}}),/invalid-heartbeat/,JSON.stringify(change));
+});
+
+test('default webhook sends only inode pressure after grace',async t=>{
+ const posts:unknown[]=[];
+ const webhook=http.createServer(async(req,res)=>{
+  let body='';
+  for await(const chunk of req)body+=chunk;
+  posts.push(JSON.parse(body));
+  res.end();
+ });
+ webhook.listen(0,'127.0.0.1');
+ await once(webhook,'listening');
+ t.after(()=>webhook.close());
+ let clock=Date.parse(snapshot.collectedAt);
+ let disks=parseDisks('header\ntmpfs tmpfs 100 4 96 4% 500 1% /tmp');
+ const monitor=createMonitor({hosts:[host],alerts:{webhookUrl:'http://127.0.0.1:'+port(webhook)+'/notify'}},{
+  now:()=>clock,
+  run:async()=>({stdout:JSON.stringify({...snapshot,collectedAt:new Date(clock).toISOString(),disks,attention:attentionFor({disks})})})
+ });
+ t.after(()=>monitor.stop());
+ await monitor.refresh();
+ disks=parseDisks('header\ntmpfs tmpfs 100 4 96 4% 500 100% /tmp\n/dev/root ext4 100 95 5 95% 500 1% /');
+ for(let i=0;i<5;i++){
+  clock+=30_000;
+  await monitor.refresh();
+  await monitor.idle();
+  if(i<3)assert.equal(posts.length,0);
+ }
+ assert.equal(posts.length,1);
+ assert.deepEqual(posts[0],{title:'[host-monitor] collector-a: inode needs attention',body:'/tmp inodes — 100% used',type:'failure',format:'text'});
+});
+
+test('fleet preserves known inode percentages and omits unavailable counts',async()=>{
+ const disks=parseDisks('header\ntmpfs tmpfs 100 4 96 4% 500 100% /tmp\n/dev/root ext4 100 30 70 30% 500 0% /\n/dev/data btrfs 100 4 96 4% 0 - /data');
+ await running(async()=>({stdout:JSON.stringify({...snapshot,disks})}),async(m,base)=>{
+  await m.refresh();
+  const fleet=await (await fetch(base+'/api/fleet')).json() as any;
+  const rows=fleet.hosts[0].snapshot.disks;
+  assert.equal(rows[0].inodePercent,100);
+  assert.equal(rows[1].inodePercent,0);
+  assert.equal(Object.hasOwn(rows[2],'inodePercent'),false);
+ });
 });

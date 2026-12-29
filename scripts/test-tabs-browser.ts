@@ -194,7 +194,11 @@ try{
  assert.deepEqual(await shownChecks(/全部/),checkCategories.map(check=>check.name),'the All filter should show every check');
  await page.getByRole('tab',{name:'磁碟容量'}).click();
  await page.locator('#disk-filters').getByRole('tab',{name:/警告/}).click();assert.equal(await page.locator('#disks .disk').count(),1);
- await page.locator('#disk-filters').getByRole('tab',{name:/全部/}).click();assert.equal(await page.locator('#disks .disk').count(),2);
+ assert.doesNotMatch(await page.locator('#disks .disk').innerText(),/inode/);
+ await page.locator('#disk-filters').getByRole('tab',{name:/全部/}).click();assert.equal(await page.locator('#disks .disk').count(),3);
+ assert.match(await page.locator('#disks .disk').first().innerText(),/inode 使用率 0%/);
+ await page.locator('#disk-filters').getByRole('tab',{name:/嚴重/}).click();
+ assert.match(await page.locator('#disks .disk').innerText(),/\/tmp.*4%.*inode 使用率 100%/s);
  await page.getByRole('tab',{name:'最近事件'}).click();
  await page.locator('#events-filters').getByRole('tab',{name:/需要關注/}).click();assert.equal(await page.locator('#events .event').count(),1);
  await page.locator('#events-filters').getByRole('tab',{name:/全部/}).click();assert.equal(await page.locator('#events .event').count(),2);
