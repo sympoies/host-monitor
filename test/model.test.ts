@@ -96,7 +96,6 @@ test('an exec-condition skip leaves a oneshot dormant without failing it, so the
 test('a failed unit stays an error even when its result is exec-condition',()=>{
  assert.equal(classifyUnit({name:'backup.service',active:'failed',result:'exec-condition'}),'error');
 });
-test('disk inventory excludes ephemeral filesystems and preserves mounts containing spaces',()=>{const d=parseDisks('Filesystem Type 1B-blocks Used Avail Use% Mounted on\n/dev/root ext4 1000 100 900 10% /\ntmpfs tmpfs 100 1 99 1% /run\n/dev/data ext4 1000 900 100 90% /some folder');assert.equal(d.length,2);assert.equal(d[1].mount,'/some folder');});
 test('attention combines independent probe and collection failures without hiding them behind running state',()=>{const a=attentionFor({collectionIssues:['user services unavailable'],services:[{scope:'user',name:'web.service',active:'active',health:'ok'}],probes:[{name:'web API',ok:false,status:500}],disks:[{mount:'/',percent:96}]});assert.deepEqual(a.map(e=>e.kind),['collection','disk','probe']);});
 test('failed systemd-run job scopes of both naming forms are not host attention, real failures are',()=>{
  const a=attentionFor({failedUnits:[
@@ -143,4 +142,27 @@ test('systemd restart counters are collected so the server can detect restart lo
  assert.equal(rows.find(r=>r.name==='serve.service')!.restarts,4);assert.equal(rows.find(r=>r.name==='old.service')!.restarts,null,'systemd without NRestarts reports no counter');
  const projected=projectSnapshot({schemaVersion:1,host:'collector-a',collectedAt:'2026-10-01T02:02:00Z',hardware:{cpuCount:1,load:[0,0,0],uptime:1,kernel:'Linux'},services:rows,attention:[]});
  assert.equal(projected.services.find(s=>s.name==='serve.service')!.restarts,4);
+});
+
+const diskHeader='Filesystem Type 1B-blocks Used Avail Use% Inodes IUse% Mounted on\n';
+test('disk inventory excludes other tmpfs mounts and preserves mounts containing spaces',()=>{
+ const disks=parseDisks(diskHeader+'/dev/root ext4 1000 100 900 10% 100 20% /\ntmpfs tmpfs 100 1 99 1% 100 100% /run/user/1000\n/dev/data ext4 1000 900 100 90% 100 10% /some folder');
+ assert.deepEqual(disks.map(d=>d.mount),['/','/some folder']);
+});
+test('inode exhaustion on tmpfs /tmp raises one error even at 4% byte use',()=>{
+ const disks=parseDisks(diskHeader+'tmpfs tmpfs 100 4 96 4% 500 100% /tmp');
+ assert.deepEqual(attentionFor({disks}),[{severity:'error',kind:'disk',title:'/tmp inodes',detail:'100% used'}]);
+});
+
+test('normal inode use and zero inode totals raise no attention',()=>{
+ const disks=parseDisks(diskHeader+'tmpfs tmpfs 100 4 96 4% 500 84% /tmp\n/dev/root btrfs 100 4 96 4% 0 100% /');
+ assert.deepEqual(disks.map(d=>d.inodePercent),[84,undefined]);
+ assert.deepEqual(attentionFor({disks}),[]);
+});
+
+test('separate /tmp byte use and disk inode use share the warning and error thresholds',()=>{
+ const disks=parseDisks(diskHeader+'tmpfs tmpfs 100 95 5 95% 100 85% /tmp\n/dev/root ext4 100 10 90 10% 100 95% /');
+ assert.deepEqual(attentionFor({disks}).map(a=>[a.title,a.severity]),[
+  ['/tmp','error'],['/tmp inodes','warning'],['/ inodes','error']
+ ]);
 });

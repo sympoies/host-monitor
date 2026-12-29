@@ -22,6 +22,8 @@ Run browser acceptance against a running server with `node scripts/accept-browse
 
 A host configuration has `name` (the server host name, without dots), optional `identity`, `required` (`system` and `user` lists), `probes`, `docker`, `requiredContainers`, and `nvidia`. The collector refuses to run unless the machine hostname matches `identity`, or `name` when `identity` is absent; both sides are compared case-insensitively after removing a `.local` suffix, so a Mac that reports `MacBook.local` uses `"identity": "MacBook"`. Installers check this before they switch releases; see [installer preflight, refusals, and rollback](#installer-preflight-refusals-and-rollback).
 
+Linux disk rows include a separately mounted `/tmp`, including tmpfs. Other tmpfs mounts stay excluded. The same `df` call supplies byte and inode usage. The collector omits `inodePercent` when the inode total is zero or the percentage is unavailable. Each metric independently raises disk attention at 85% (warning) and 95% (error). Inode titles append ` inodes` to the mount path.
+
 A host configuration may set `journal` to keep known-noisy units out of attention:
 
 | Key | Default | Meaning |

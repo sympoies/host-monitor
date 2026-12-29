@@ -153,7 +153,7 @@ export async function collect(config:HostConfig,{platform=process.platform,hostn
  ]:[
   part('CPU',async()=>{const a=await cpu();await delay(1000);return cpuBusy(a,await cpu());},value=>result.hardware.cpuBusy=value),
   part('memory',async()=>parseMeminfo(await fs.readFile('/proc/meminfo','utf8')),value=>result.memory=value),
-  part('disks',async()=>parseDisks(await command('df',['-B1','--exclude-type=fuse.portal','--output=source,fstype,size,used,avail,pcent,target'])),value=>result.disks=value),
+  part('disks',async()=>parseDisks(await command('df',['-B1','--exclude-type=fuse.portal','--output=source,fstype,size,used,avail,pcent,itotal,ipcent,target'])),value=>result.disks=value),
   ...scopes.flatMap(scope=>[
    part(scope+' services',()=>collectSystemd(scope,config.required?.[scope]??[],command,{dir:process.env.XDG_RUNTIME_DIR}),v=>result.services.push(...v)),
    part(scope+' failed units',()=>collectFailedUnits(scope),v=>result.failedUnits.push(...v)),
