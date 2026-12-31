@@ -337,11 +337,13 @@ node <printed-path>/src/collector.ts --config <new-host-config.json>
 
 The run succeeded only if it exits 0 and prints one JSON snapshot with `schemaVersion` 1 and `host` equal to the configured `name`. Entries in `collectionIssues` mean that a part was unavailable; they are not a refusal. Switch `current` and the host configuration only after this run succeeds. Do not compare hostnames in the installer: the matching rule belongs to the collector.
 
-A refusal exits 1, prints nothing on stdout, and prints one JSON line on stderr:
+A refusal exits 1, prints nothing on stdout, and writes one JSON refusal line to stderr:
 
 ```json
 {"code":"collection-failed","reason":"host-identity-mismatch"}
 ```
+
+Node 24.0 to 24.2 can also print a type-stripping `ExperimentalWarning` on stderr when running a `.ts` entry point, so stderr is not guaranteed to contain only that JSON line.
 
 | `reason` | Meaning |
 | --- | --- |
@@ -349,7 +351,7 @@ A refusal exits 1, prints nothing on stdout, and prints one JSON line on stderr:
 | `invalid-journal-config` | The `journal` value is invalid. |
 | `configuration-or-runtime-unavailable` | Any other failure, such as an invalid `jobs` value. |
 
-Capture stderr and report the `reason` when stderr is a line of this form with a `reason` from the table. Otherwise report only the exit code and that the failure was unstructured. Never print or store raw stderr: a missing or malformed configuration file fails before the structured handler, and Node then prints local paths and can quote the configuration text.
+Capture stderr and look for the one stderr line that parses as a JSON object with `code` equal to `"collection-failed"` and a `reason` from the table, then report that `reason`. An installer that finds no such line reports only the exit code and an unstructured refusal, and still does not switch `current`. Never print or store raw stderr: a missing or malformed configuration file fails before the structured handler, and Node then prints local paths and can quote the configuration text.
 
 Before an upgrade, also run the installed release through `current` and record whether it succeeded. Without that baseline, a later failure cannot be attributed to the upgrade.
 
