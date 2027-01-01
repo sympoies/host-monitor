@@ -25,36 +25,54 @@ const unitName=(name:unknown,suffix='service'):name is string=>{
 };
 interface UnitFileRow{unit_file:string;state?:string}
 interface UnitRow{unit:string;description?:string;active?:string;sub?:string}
-// PID 1 spends several milliseconds on each unit in `systemctl show`, so details are kept between refreshes. Each refresh is
-// a new process, so they are kept in a file in the collecting user's private runtime directory. It holds only the unit
-// properties requested below; without a usable file every unit is queried.
+// Each refresh runs in a new process. Keep the inventory and show results in the collecting user's private runtime directory.
 interface CachedUnit{at:number;props:Record<string,string>}
-const UNIT_DETAIL_MS=600000;
-async function readUnitCache(file:string):Promise<Map<string,CachedUnit>> {try{return new Map(Object.entries(JSON.parse(await fs.readFile(file,'utf8'))));}catch{return new Map();}}
-async function writeUnitCache(file:string,units:Map<string,CachedUnit>):Promise<void> {
+interface Inventory{at:number;retry?:boolean;files:UnitFileRow[];unlisted:string[]}
+interface UnitCache{inventory?:Inventory;details?:Record<string,CachedUnit>}
+const INVENTORY_MS=600000;
+async function readUnitCache(file:string):Promise<UnitCache> {try{return JSON.parse(await fs.readFile(file,'utf8'))??{};}catch{return {};}}
+async function writeUnitCache(file:string,cache:UnitCache):Promise<void> {
  const next=file+'.'+process.pid;
- try{await fs.writeFile(next,JSON.stringify(Object.fromEntries(units)),{mode:0o600});await fs.rename(next,file);}catch{await fs.rm(next,{force:true}).catch(()=>{});}
+ try{await fs.writeFile(next,JSON.stringify(cache),{mode:0o600});await fs.rename(next,file);}catch{await fs.rm(next,{force:true}).catch(()=>{});}
 }
-export async function collectSystemd(scope:string,required:string[]=[],run:Run=command,{dir,now=Date.now()}:{dir?:string;now?:number}={}):Promise<Service[]> {
+export async function collectSystemd(scope:string,required:string[]=[],run:Run=command,{dir,now=Date.now(),collectionIssues}:{dir?:string;now?:number;collectionIssues?:string[]}={}):Promise<Service[]> {
  const prefix=scope==='user'?['--user']:[];
- const files=JSON.parse(await run('systemctl',[...prefix,'list-unit-files','--type=service','--no-pager','--output=json'])) as UnitFileRow[];
  const loaded=JSON.parse(await run('systemctl',[...prefix,'list-units','--all','--type=service','--no-pager','--output=json'])) as UnitRow[];
- const names=[...new Set([...files.map(r=>r.unit_file),...loaded.map(r=>r.unit),...required])].filter(name=>unitName(name));
+ const file=dir&&path.join(dir,`host-monitor-${scope}-units.json`);
+ const saved:UnitCache=file?await readUnitCache(file):{};
+ const cache=new Map(Object.entries(saved.details??{}));
+ const recent=(at:number)=>now>=at&&now-at<INVENTORY_MS;
+ let inventory=saved.inventory;
+ // A transient service may never have a unit file. Remember which names the last successful read already checked.
+ const known=new Set(inventory?.files.map(r=>r.unit_file));
+ for(const name of inventory?.unlisted??[])known.add(name);
+ if(!inventory||inventory.retry||!recent(inventory.at)||loaded.some(r=>!known.has(r.unit))){
+  try{
+   const rows=JSON.parse(await run('systemctl',[...prefix,'list-unit-files','--type=service','--no-pager','--output=json'])) as UnitFileRow[];
+   const files=rows.map(({unit_file,state})=>({unit_file,state}));
+   const listed=new Set(files.map(r=>r.unit_file));
+   inventory={at:now,files,unlisted:loaded.map(r=>r.unit).filter(name=>!listed.has(name))};
+  }catch{
+   if(inventory)inventory.retry=true;
+   collectionIssues?.push(scope+' unit files unavailable');
+  }
+ }
+ const files=new Map(inventory?.files.map(r=>[r.unit_file,r.state]));
+ const names=[...new Set([...files.keys(),...loaded.map(r=>r.unit),...required])].filter(name=>unitName(name));
  const queryNames=names.filter(name=>!name.endsWith('@.service'));
  const byLoaded=new Map(loaded.map(p=>[p.unit,p]));
- const file=dir&&path.join(dir,`host-monitor-${scope}-units.json`),cache=file?await readUnitCache(file):new Map<string,CachedUnit>();
  // list-units names an alias only by its primary unit and omits units that are not loaded, which are inactive.
  const fresh=(name:string)=>{
-  const c=cache.get(name);if(!c?.props||required.includes(name)||!(now>=c.at&&now-c.at<UNIT_DETAIL_MS))return false;
+  const c=cache.get(name);if(!c?.props||required.includes(name)||!recent(c.at))return false;
   const r=byLoaded.get(name)??byLoaded.get(c.props.Id);return c.props.ActiveState===(r?.active??'inactive')&&c.props.SubState===(r?.sub??'dead');
  };
  const byId=new Map<string,Record<string,string>>(),kept=new Map<string,CachedUnit>(),asked:string[]=[];
  for(const name of queryNames)if(fresh(name)){const c=cache.get(name)!;kept.set(name,c);byId.set(name,c.props);}else asked.push(name);
  const props=asked.length?parseProperties(await run('systemctl',[...prefix,'show','--no-pager','--property=Id,Names,Description,ActiveState,SubState,Type,Result,UnitFileState,ExecMainStatus,MemoryCurrent,ExecMainExitTimestamp,ActiveEnterTimestamp,Triggers,NRestarts','--',...asked])):[];
  for(const p of props)for(const name of [p.Id,...(p.Names||'').split(/\s+/)])if(name)byId.set(name,p);
- if(file){for(const name of asked){const p=byId.get(name);if(p)kept.set(name,{at:now,props:p});}await writeUnitCache(file,kept);}
- return names.map(name=>{const p:Record<string,string|undefined>=byId.get(name)??(name.endsWith('@.service')?{ActiveState:'inactive',Type:'template'}:{}),r:Partial<UnitRow>=byLoaded.get(name)??{},f=files.find(r=>r.unit_file===name);
-  const unit={name,scope,description:p.Description||r.description||name,installed:f?.state||p.UnitFileState||'generated',active:p.ActiveState||r.active||'unknown',sub:p.SubState||r.sub||'',type:p.Type||'',result:p.Result||'',exitCode:p.ExecMainStatus?Number(p.ExecMainStatus):null,memoryBytes:/^\d+$/.test(p.MemoryCurrent||'')?Number(p.MemoryCurrent):null,lastExit:p.ExecMainExitTimestamp||null,lastStarted:p.ActiveEnterTimestamp||null,triggers:p.Triggers||'',restarts:/^\d+$/.test(p.NRestarts||'')?Number(p.NRestarts):null,required:required.includes(name)};
+ if(file){for(const name of asked){const p=byId.get(name);if(p)kept.set(name,{at:now,props:p});}await writeUnitCache(file,{inventory,details:Object.fromEntries(kept)});}
+ return names.map(name=>{const p:Record<string,string|undefined>=byId.get(name)??(name.endsWith('@.service')?{ActiveState:'inactive',Type:'template'}:{}),r:Partial<UnitRow>=byLoaded.get(name)??{},state=files.get(name);
+  const unit={name,scope,description:p.Description||r.description||name,installed:(required.includes(name)&&p.Id===name&&p.UnitFileState)||state||p.UnitFileState||'generated',active:p.ActiveState||r.active||'unknown',sub:p.SubState||r.sub||'',type:p.Type||'',result:p.Result||'',exitCode:p.ExecMainStatus?Number(p.ExecMainStatus):null,memoryBytes:/^\d+$/.test(p.MemoryCurrent||'')?Number(p.MemoryCurrent):null,lastExit:p.ExecMainExitTimestamp||null,lastStarted:p.ActiveEnterTimestamp||null,triggers:p.Triggers||'',restarts:/^\d+$/.test(p.NRestarts||'')?Number(p.NRestarts):null,required:required.includes(name)};
   return {...unit,health:classifyUnit(unit,required)};
  });
 }
@@ -155,7 +173,7 @@ export async function collect(config:HostConfig,{platform=process.platform,hostn
   part('memory',async()=>parseMeminfo(await fs.readFile('/proc/meminfo','utf8')),value=>result.memory=value),
   part('disks',async()=>parseDisks(await command('df',['-B1','--exclude-type=fuse.portal','--output=source,fstype,size,used,avail,pcent,itotal,ipcent,target'])),value=>result.disks=value),
   ...scopes.flatMap(scope=>[
-   part(scope+' services',()=>collectSystemd(scope,config.required?.[scope]??[],command,{dir:process.env.XDG_RUNTIME_DIR}),v=>result.services.push(...v)),
+   part(scope+' services',()=>collectSystemd(scope,config.required?.[scope]??[],command,{dir:process.env.XDG_RUNTIME_DIR,collectionIssues:result.collectionIssues}),v=>result.services.push(...v)),
    part(scope+' failed units',()=>collectFailedUnits(scope),v=>result.failedUnits.push(...v)),
    part(scope+' journal',()=>journal(scope,command,journalRules),v=>result.journalErrors.push(...v)),
   ]),

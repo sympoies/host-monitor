@@ -70,3 +70,87 @@ test('failed units carry the result that systemctl show reports for them',async(
  assert.ok(calls.every(args=>args[0]==='--user'));assert.deepEqual(calls[1].slice(calls[1].indexOf('--')+1),Object.keys(units));
  let asked=0;assert.deepEqual(await collectFailedUnits('system',async()=>{asked++;return '[]';}),[]);assert.equal(asked,1,'no detail query without failed units');
 });
+
+test('each scope reads unit files once per ten minutes and immediately for a new loaded service',async t=>{
+ const dir=await runtimeDir(t),reads:string[]=[];
+ const units:Record<string,Unit>={'steady.service':running()};
+ const fake=systemd(units);
+ const run=async(bin:string,args:string[])=>{
+  if(!args.includes('list-unit-files'))return fake.run(bin,args);
+  reads.push(args.includes('--user')?'user':'system');
+  return JSON.stringify(Object.keys(units).filter(name=>name!=='temporary.service').map(unit_file=>({unit_file,state:'enabled'})));
+ };
+ const refresh=(scope:string,now:number)=>collectSystemd(scope,[],run,{dir,now});
+ for(const scope of ['system','user']){
+  await refresh(scope,0);
+  await refresh(scope,599_999);
+  assert.deepEqual(reads.splice(0),[scope]);
+  await refresh(scope,600_000);
+  assert.deepEqual(reads.splice(0),[scope]);
+  units['new.service']=running();
+  assert.equal((await refresh(scope,610_000)).find(r=>r.name==='new.service')?.installed,'enabled');
+  assert.deepEqual(reads.splice(0),[scope]);
+  units['temporary.service']=running();
+  await refresh(scope,620_000);
+  await refresh(scope,630_000);
+  assert.deepEqual(reads.splice(0),[scope]);
+  delete units['temporary.service'];delete units['new.service'];
+ }
+});
+
+test('failed unit file reads report an issue, preserve available services and retry next refresh',async t=>{
+ const dir=await runtimeDir(t),collectionIssues:string[]=[];
+ const fake=systemd({'live.service':running(),'required.service':{...running(),loaded:false},'idle.service':{active:'inactive',sub:'dead',memory:1,loaded:false}});
+ let fail=true,reads=0;
+ const run=async(bin:string,args:string[])=>{
+  if(args.includes('list-unit-files')){reads++;if(fail)throw new Error('read failed');}
+  return fake.run(bin,args);
+ };
+ const refresh=async(now:number)=>{
+  collectionIssues.length=0;
+  return (await collectSystemd('user',['required.service'],run,{dir,now,collectionIssues})).map(r=>r.name).sort();
+ };
+ assert.deepEqual(await refresh(0),['live.service','required.service']);
+ assert.deepEqual(collectionIssues,['user unit files unavailable']);
+ fail=false;
+ const all=['idle.service','live.service','required.service'];
+ assert.deepEqual(await refresh(1000),all);
+ assert.deepEqual(collectionIssues,[]);
+ fail=true;
+ assert.deepEqual(await refresh(601_000),all);
+ assert.deepEqual(collectionIssues,['user unit files unavailable']);
+ fail=false;
+ assert.deepEqual(await refresh(602_000),all);
+ assert.equal(reads,4);
+ assert.deepEqual(collectionIssues,[]);
+});
+
+test('failed early inventory reads retry even after the new service disappears',async t=>{
+ const dir=await runtimeDir(t),collectionIssues:string[]=[];
+ const units:Record<string,Unit>={'idle.service':{active:'inactive',sub:'dead',memory:1,loaded:false}};
+ const fake=systemd(units);
+ let reads=0,fail=false;
+ const run=async(bin:string,args:string[])=>{
+  if(args.includes('list-unit-files')){reads++;if(fail)throw new Error('read failed');}
+  return fake.run(bin,args);
+ };
+ const refresh=async(now:number)=>{
+  collectionIssues.length=0;
+  return (await collectSystemd('system',[],run,{dir,now,collectionIssues})).map(r=>r.name);
+ };
+ await refresh(0);
+ units['temporary.service']=running();
+ fail=true;
+ assert.deepEqual(await refresh(60_000),['idle.service','temporary.service']);
+ assert.deepEqual(collectionIssues,['system unit files unavailable']);
+ delete units['temporary.service'];
+ assert.deepEqual(await refresh(120_000),['idle.service']);
+ assert.equal(reads,3);
+ assert.deepEqual(collectionIssues,['system unit files unavailable']);
+ fail=false;
+ await refresh(180_000);
+ assert.equal(reads,4);
+ assert.deepEqual(collectionIssues,[]);
+ await refresh(240_000);
+ assert.equal(reads,4);
+});
