@@ -27,7 +27,7 @@ interface UnitFileRow{unit_file:string;state?:string}
 interface UnitRow{unit:string;description?:string;active?:string;sub?:string}
 // Each refresh runs in a new process. Keep the inventory and show results in the collecting user's private runtime directory.
 interface CachedUnit{at:number;props:Record<string,string>}
-interface Inventory{at:number;files:UnitFileRow[];unlisted:string[]}
+interface Inventory{at:number;retry?:boolean;files:UnitFileRow[];unlisted:string[]}
 interface UnitCache{inventory?:Inventory;details?:Record<string,CachedUnit>}
 const INVENTORY_MS=600000;
 async function readUnitCache(file:string):Promise<UnitCache> {try{return JSON.parse(await fs.readFile(file,'utf8'))??{};}catch{return {};}}
@@ -46,13 +46,14 @@ export async function collectSystemd(scope:string,required:string[]=[],run:Run=c
  // A transient service may never have a unit file. Remember which names the last successful read already checked.
  const known=new Set(inventory?.files.map(r=>r.unit_file));
  for(const name of inventory?.unlisted??[])known.add(name);
- if(!inventory||!recent(inventory.at)||loaded.some(r=>!known.has(r.unit))){
+ if(!inventory||inventory.retry||!recent(inventory.at)||loaded.some(r=>!known.has(r.unit))){
   try{
    const rows=JSON.parse(await run('systemctl',[...prefix,'list-unit-files','--type=service','--no-pager','--output=json'])) as UnitFileRow[];
    const files=rows.map(({unit_file,state})=>({unit_file,state}));
    const listed=new Set(files.map(r=>r.unit_file));
    inventory={at:now,files,unlisted:loaded.map(r=>r.unit).filter(name=>!listed.has(name))};
   }catch{
+   if(inventory)inventory.retry=true;
    collectionIssues?.push(scope+' unit files unavailable');
   }
  }

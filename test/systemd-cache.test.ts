@@ -124,3 +124,33 @@ test('failed unit file reads report an issue, preserve available services and re
  assert.equal(reads,4);
  assert.deepEqual(collectionIssues,[]);
 });
+
+test('failed early inventory reads retry even after the new service disappears',async t=>{
+ const dir=await runtimeDir(t),collectionIssues:string[]=[];
+ const units:Record<string,Unit>={'idle.service':{active:'inactive',sub:'dead',memory:1,loaded:false}};
+ const fake=systemd(units);
+ let reads=0,fail=false;
+ const run=async(bin:string,args:string[])=>{
+  if(args.includes('list-unit-files')){reads++;if(fail)throw new Error('read failed');}
+  return fake.run(bin,args);
+ };
+ const refresh=async(now:number)=>{
+  collectionIssues.length=0;
+  return (await collectSystemd('system',[],run,{dir,now,collectionIssues})).map(r=>r.name);
+ };
+ await refresh(0);
+ units['temporary.service']=running();
+ fail=true;
+ assert.deepEqual(await refresh(60_000),['idle.service','temporary.service']);
+ assert.deepEqual(collectionIssues,['system unit files unavailable']);
+ delete units['temporary.service'];
+ assert.deepEqual(await refresh(120_000),['idle.service']);
+ assert.equal(reads,3);
+ assert.deepEqual(collectionIssues,['system unit files unavailable']);
+ fail=false;
+ await refresh(180_000);
+ assert.equal(reads,4);
+ assert.deepEqual(collectionIssues,[]);
+ await refresh(240_000);
+ assert.equal(reads,4);
+});
